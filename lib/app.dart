@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 import 'data/services/database_service.dart';
 import 'data/services/secure_storage_service.dart';
 import 'data/services/thumbnail_cache_service.dart';
+import 'data/services/thumbnail_scheduler_service.dart';
+import 'data/services/video_segment_cache_service.dart';
 import 'data/services/video_stream_service.dart';
 import 'data/repositories/settings_repository.dart';
 import 'data/repositories/source_repository.dart';
@@ -14,11 +16,15 @@ import 'data/repositories/tag_repository.dart';
 import 'data/repositories/filesystem_repository.dart';
 import 'data/repositories/thumbnail_repository.dart';
 import 'data/repositories/organization_repository.dart';
+import 'data/repositories/window_repository.dart';
+import 'data/services/window_service.dart';
 import 'domain/core/result.dart';
 import 'domain/models/app_config.dart' as domain;
 import 'shared/file_source/file_source_factory.dart';
 import 'ui/core/router.dart';
 import 'ui/core/theme/app_theme.dart';
+import 'ui/core/view_models/window_view_model.dart';
+import 'ui/core/widgets/app_fullscreen_shortcut.dart';
 
 class ResourceViewerApp extends StatefulWidget {
   const ResourceViewerApp({super.key, required this.database});
@@ -32,7 +38,11 @@ class ResourceViewerApp extends StatefulWidget {
 class _ResourceViewerAppState extends State<ResourceViewerApp>
     with WidgetsBindingObserver {
   late final SettingsRepository _settingsRepository;
+  late final VideoSegmentCacheService _videoSegmentCacheService;
+  late final WindowViewModel _windowViewModel;
   StreamSubscription<Result<domain.AppConfig>>? _configSubscription;
+  final _scaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
+  DomainError? _lastWindowError;
 
   ThemeMode _themeMode = ThemeMode.system;
 
@@ -42,6 +52,12 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
     WidgetsBinding.instance.addObserver(this);
     _configureImageCache();
     _settingsRepository = SettingsRepository(widget.database);
+    _videoSegmentCacheService = VideoSegmentCacheService();
+    _windowViewModel = WindowViewModel(
+      windowRepository: const WindowRepository(WindowManagerService()),
+    );
+    _windowViewModel.addListener(_onWindowStateChanged);
+    unawaited(_windowViewModel.initialize());
     _loadInitialTheme();
     _listenToConfigChanges();
   }
@@ -50,7 +66,24 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _configSubscription?.cancel();
+    _windowViewModel.removeListener(_onWindowStateChanged);
+    _windowViewModel.dispose();
+    unawaited(_videoSegmentCacheService.dispose());
     super.dispose();
+  }
+
+  void _onWindowStateChanged() {
+    final error = _windowViewModel.lastError;
+    if (error == null || identical(error, _lastWindowError)) return;
+    _lastWindowError = error;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _scaffoldMessengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(mapErrorToMessage(error)),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    });
   }
 
   void _configureImageCache() {
@@ -80,6 +113,7 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
         setState(() {
           _themeMode = _toThemeMode(config.themeMode);
         });
+        unawaited(_applyVideoCacheCapacity(config));
       }
     }
   }
@@ -91,9 +125,20 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
           setState(() {
             _themeMode = _toThemeMode(config.themeMode);
           });
+          unawaited(_applyVideoCacheCapacity(config));
         }
       }
     });
+  }
+
+  Future<void> _applyVideoCacheCapacity(domain.AppConfig config) async {
+    try {
+      await _videoSegmentCacheService.setCapacityBytes(
+        config.videoCacheLimitMB * 1024 * 1024,
+      );
+    } catch (error) {
+      debugPrint('应用视频缓存容量失败: $error');
+    }
   }
 
   @override
@@ -113,7 +158,16 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
         ),
         Provider(create: (_) => ThumbnailCacheService()),
         Provider(
-          create: (_) => VideoStreamService(),
+          create: (_) => ThumbnailSchedulerService(),
+          dispose: (_, service) => service.dispose(),
+        ),
+        Provider<VideoSegmentCacheService>.value(
+          value: _videoSegmentCacheService,
+        ),
+        Provider(
+          create: (ctx) => VideoStreamService(
+            cacheService: ctx.read<VideoSegmentCacheService>(),
+          ),
           dispose: (_, service) => unawaited(service.dispose()),
         ),
 
@@ -142,13 +196,18 @@ class _ResourceViewerAppState extends State<ResourceViewerApp>
           create: (ctx) =>
               ThumbnailRepository(ctx.read<ThumbnailCacheService>()),
         ),
+        ChangeNotifierProvider<WindowViewModel>.value(value: _windowViewModel),
       ],
-      child: MaterialApp.router(
-        title: 'Resource Viewer',
-        theme: AppTheme.light,
-        darkTheme: AppTheme.dark,
-        themeMode: _themeMode,
-        routerConfig: router,
+      child: AppFullscreenShortcut(
+        viewModel: _windowViewModel,
+        child: MaterialApp.router(
+          scaffoldMessengerKey: _scaffoldMessengerKey,
+          title: 'Resource Viewer',
+          theme: AppTheme.light,
+          darkTheme: AppTheme.dark,
+          themeMode: _themeMode,
+          routerConfig: router,
+        ),
       ),
     );
   }

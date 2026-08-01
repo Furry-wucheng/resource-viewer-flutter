@@ -172,8 +172,9 @@ class SourceCard extends StatelessWidget {
     if (!isEnabled) {
       return Padding(
         padding: const EdgeInsets.only(right: 8),
-        child: Tooltip(
-          message: '已禁用',
+        child: Semantics(
+          key: const ValueKey('source-status-disabled'),
+          label: '已禁用',
           child: Icon(
             Icons.pause_circle_outline,
             size: 16,
@@ -186,8 +187,9 @@ class SourceCard extends StatelessWidget {
     if (!isAvailable) {
       return Padding(
         padding: const EdgeInsets.only(right: 8),
-        child: Tooltip(
-          message: '不可用',
+        child: Semantics(
+          key: const ValueKey('source-status-unavailable'),
+          label: '不可用',
           child: Icon(
             Icons.cloud_off,
             size: 16,

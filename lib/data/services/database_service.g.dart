@@ -2450,6 +2450,18 @@ class $AppConfigTable extends AppConfig
     requiredDuringInsert: false,
     defaultValue: const Constant(500),
   );
+  static const VerificationMeta _videoCacheLimitMBMeta = const VerificationMeta(
+    'videoCacheLimitMB',
+  );
+  @override
+  late final GeneratedColumn<int> videoCacheLimitMB = GeneratedColumn<int>(
+    'video_cache_limit_m_b',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(500),
+  );
   static const VerificationMeta _thumbnailConcurrencyMeta =
       const VerificationMeta('thumbnailConcurrency');
   @override
@@ -2491,6 +2503,7 @@ class $AppConfigTable extends AppConfig
     doublePageMode,
     crossChapter,
     cacheLimitMB,
+    videoCacheLimitMB,
     thumbnailConcurrency,
     autoSyncInterval,
     updatedAt,
@@ -2525,6 +2538,15 @@ class $AppConfigTable extends AppConfig
         cacheLimitMB.isAcceptableOrUnknown(
           data['cache_limit_m_b']!,
           _cacheLimitMBMeta,
+        ),
+      );
+    }
+    if (data.containsKey('video_cache_limit_m_b')) {
+      context.handle(
+        _videoCacheLimitMBMeta,
+        videoCacheLimitMB.isAcceptableOrUnknown(
+          data['video_cache_limit_m_b']!,
+          _videoCacheLimitMBMeta,
         ),
       );
     }
@@ -2582,6 +2604,10 @@ class $AppConfigTable extends AppConfig
         DriftSqlType.int,
         data['${effectivePrefix}cache_limit_m_b'],
       )!,
+      videoCacheLimitMB: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}video_cache_limit_m_b'],
+      )!,
       thumbnailConcurrency: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}thumbnail_concurrency'],
@@ -2627,6 +2653,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
   final DoublePageMode doublePageMode;
   final bool crossChapter;
   final int cacheLimitMB;
+  final int videoCacheLimitMB;
   final int thumbnailConcurrency;
   final AutoSyncInterval autoSyncInterval;
   final DateTime updatedAt;
@@ -2637,6 +2664,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
     required this.doublePageMode,
     required this.crossChapter,
     required this.cacheLimitMB,
+    required this.videoCacheLimitMB,
     required this.thumbnailConcurrency,
     required this.autoSyncInterval,
     required this.updatedAt,
@@ -2662,6 +2690,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
     }
     map['cross_chapter'] = Variable<bool>(crossChapter);
     map['cache_limit_m_b'] = Variable<int>(cacheLimitMB);
+    map['video_cache_limit_m_b'] = Variable<int>(videoCacheLimitMB);
     map['thumbnail_concurrency'] = Variable<int>(thumbnailConcurrency);
     {
       map['auto_sync_interval'] = Variable<String>(
@@ -2680,6 +2709,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
       doublePageMode: Value(doublePageMode),
       crossChapter: Value(crossChapter),
       cacheLimitMB: Value(cacheLimitMB),
+      videoCacheLimitMB: Value(videoCacheLimitMB),
       thumbnailConcurrency: Value(thumbnailConcurrency),
       autoSyncInterval: Value(autoSyncInterval),
       updatedAt: Value(updatedAt),
@@ -2704,6 +2734,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
       ),
       crossChapter: serializer.fromJson<bool>(json['crossChapter']),
       cacheLimitMB: serializer.fromJson<int>(json['cacheLimitMB']),
+      videoCacheLimitMB: serializer.fromJson<int>(json['videoCacheLimitMB']),
       thumbnailConcurrency: serializer.fromJson<int>(
         json['thumbnailConcurrency'],
       ),
@@ -2729,6 +2760,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
       ),
       'crossChapter': serializer.toJson<bool>(crossChapter),
       'cacheLimitMB': serializer.toJson<int>(cacheLimitMB),
+      'videoCacheLimitMB': serializer.toJson<int>(videoCacheLimitMB),
       'thumbnailConcurrency': serializer.toJson<int>(thumbnailConcurrency),
       'autoSyncInterval': serializer.toJson<String>(
         $AppConfigTable.$converterautoSyncInterval.toJson(autoSyncInterval),
@@ -2744,6 +2776,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
     DoublePageMode? doublePageMode,
     bool? crossChapter,
     int? cacheLimitMB,
+    int? videoCacheLimitMB,
     int? thumbnailConcurrency,
     AutoSyncInterval? autoSyncInterval,
     DateTime? updatedAt,
@@ -2754,6 +2787,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
     doublePageMode: doublePageMode ?? this.doublePageMode,
     crossChapter: crossChapter ?? this.crossChapter,
     cacheLimitMB: cacheLimitMB ?? this.cacheLimitMB,
+    videoCacheLimitMB: videoCacheLimitMB ?? this.videoCacheLimitMB,
     thumbnailConcurrency: thumbnailConcurrency ?? this.thumbnailConcurrency,
     autoSyncInterval: autoSyncInterval ?? this.autoSyncInterval,
     updatedAt: updatedAt ?? this.updatedAt,
@@ -2774,6 +2808,9 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
       cacheLimitMB: data.cacheLimitMB.present
           ? data.cacheLimitMB.value
           : this.cacheLimitMB,
+      videoCacheLimitMB: data.videoCacheLimitMB.present
+          ? data.videoCacheLimitMB.value
+          : this.videoCacheLimitMB,
       thumbnailConcurrency: data.thumbnailConcurrency.present
           ? data.thumbnailConcurrency.value
           : this.thumbnailConcurrency,
@@ -2793,6 +2830,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
           ..write('doublePageMode: $doublePageMode, ')
           ..write('crossChapter: $crossChapter, ')
           ..write('cacheLimitMB: $cacheLimitMB, ')
+          ..write('videoCacheLimitMB: $videoCacheLimitMB, ')
           ..write('thumbnailConcurrency: $thumbnailConcurrency, ')
           ..write('autoSyncInterval: $autoSyncInterval, ')
           ..write('updatedAt: $updatedAt')
@@ -2808,6 +2846,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
     doublePageMode,
     crossChapter,
     cacheLimitMB,
+    videoCacheLimitMB,
     thumbnailConcurrency,
     autoSyncInterval,
     updatedAt,
@@ -2822,6 +2861,7 @@ class AppConfigRow extends DataClass implements Insertable<AppConfigRow> {
           other.doublePageMode == this.doublePageMode &&
           other.crossChapter == this.crossChapter &&
           other.cacheLimitMB == this.cacheLimitMB &&
+          other.videoCacheLimitMB == this.videoCacheLimitMB &&
           other.thumbnailConcurrency == this.thumbnailConcurrency &&
           other.autoSyncInterval == this.autoSyncInterval &&
           other.updatedAt == this.updatedAt);
@@ -2834,6 +2874,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
   final Value<DoublePageMode> doublePageMode;
   final Value<bool> crossChapter;
   final Value<int> cacheLimitMB;
+  final Value<int> videoCacheLimitMB;
   final Value<int> thumbnailConcurrency;
   final Value<AutoSyncInterval> autoSyncInterval;
   final Value<DateTime> updatedAt;
@@ -2844,6 +2885,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
     this.doublePageMode = const Value.absent(),
     this.crossChapter = const Value.absent(),
     this.cacheLimitMB = const Value.absent(),
+    this.videoCacheLimitMB = const Value.absent(),
     this.thumbnailConcurrency = const Value.absent(),
     this.autoSyncInterval = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -2855,6 +2897,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
     this.doublePageMode = const Value.absent(),
     this.crossChapter = const Value.absent(),
     this.cacheLimitMB = const Value.absent(),
+    this.videoCacheLimitMB = const Value.absent(),
     this.thumbnailConcurrency = const Value.absent(),
     this.autoSyncInterval = const Value.absent(),
     this.updatedAt = const Value.absent(),
@@ -2866,6 +2909,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
     Expression<String>? doublePageMode,
     Expression<bool>? crossChapter,
     Expression<int>? cacheLimitMB,
+    Expression<int>? videoCacheLimitMB,
     Expression<int>? thumbnailConcurrency,
     Expression<String>? autoSyncInterval,
     Expression<DateTime>? updatedAt,
@@ -2877,6 +2921,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
       if (doublePageMode != null) 'double_page_mode': doublePageMode,
       if (crossChapter != null) 'cross_chapter': crossChapter,
       if (cacheLimitMB != null) 'cache_limit_m_b': cacheLimitMB,
+      if (videoCacheLimitMB != null) 'video_cache_limit_m_b': videoCacheLimitMB,
       if (thumbnailConcurrency != null)
         'thumbnail_concurrency': thumbnailConcurrency,
       if (autoSyncInterval != null) 'auto_sync_interval': autoSyncInterval,
@@ -2891,6 +2936,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
     Value<DoublePageMode>? doublePageMode,
     Value<bool>? crossChapter,
     Value<int>? cacheLimitMB,
+    Value<int>? videoCacheLimitMB,
     Value<int>? thumbnailConcurrency,
     Value<AutoSyncInterval>? autoSyncInterval,
     Value<DateTime>? updatedAt,
@@ -2902,6 +2948,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
       doublePageMode: doublePageMode ?? this.doublePageMode,
       crossChapter: crossChapter ?? this.crossChapter,
       cacheLimitMB: cacheLimitMB ?? this.cacheLimitMB,
+      videoCacheLimitMB: videoCacheLimitMB ?? this.videoCacheLimitMB,
       thumbnailConcurrency: thumbnailConcurrency ?? this.thumbnailConcurrency,
       autoSyncInterval: autoSyncInterval ?? this.autoSyncInterval,
       updatedAt: updatedAt ?? this.updatedAt,
@@ -2935,6 +2982,9 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
     if (cacheLimitMB.present) {
       map['cache_limit_m_b'] = Variable<int>(cacheLimitMB.value);
     }
+    if (videoCacheLimitMB.present) {
+      map['video_cache_limit_m_b'] = Variable<int>(videoCacheLimitMB.value);
+    }
     if (thumbnailConcurrency.present) {
       map['thumbnail_concurrency'] = Variable<int>(thumbnailConcurrency.value);
     }
@@ -2960,6 +3010,7 @@ class AppConfigCompanion extends UpdateCompanion<AppConfigRow> {
           ..write('doublePageMode: $doublePageMode, ')
           ..write('crossChapter: $crossChapter, ')
           ..write('cacheLimitMB: $cacheLimitMB, ')
+          ..write('videoCacheLimitMB: $videoCacheLimitMB, ')
           ..write('thumbnailConcurrency: $thumbnailConcurrency, ')
           ..write('autoSyncInterval: $autoSyncInterval, ')
           ..write('updatedAt: $updatedAt')
@@ -4757,6 +4808,7 @@ typedef $$AppConfigTableCreateCompanionBuilder =
       Value<DoublePageMode> doublePageMode,
       Value<bool> crossChapter,
       Value<int> cacheLimitMB,
+      Value<int> videoCacheLimitMB,
       Value<int> thumbnailConcurrency,
       Value<AutoSyncInterval> autoSyncInterval,
       Value<DateTime> updatedAt,
@@ -4769,6 +4821,7 @@ typedef $$AppConfigTableUpdateCompanionBuilder =
       Value<DoublePageMode> doublePageMode,
       Value<bool> crossChapter,
       Value<int> cacheLimitMB,
+      Value<int> videoCacheLimitMB,
       Value<int> thumbnailConcurrency,
       Value<AutoSyncInterval> autoSyncInterval,
       Value<DateTime> updatedAt,
@@ -4813,6 +4866,11 @@ class $$AppConfigTableFilterComposer
 
   ColumnFilters<int> get cacheLimitMB => $composableBuilder(
     column: $table.cacheLimitMB,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get videoCacheLimitMB => $composableBuilder(
+    column: $table.videoCacheLimitMB,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -4872,6 +4930,11 @@ class $$AppConfigTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get videoCacheLimitMB => $composableBuilder(
+    column: $table.videoCacheLimitMB,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get thumbnailConcurrency => $composableBuilder(
     column: $table.thumbnailConcurrency,
     builder: (column) => ColumnOrderings(column),
@@ -4922,6 +4985,11 @@ class $$AppConfigTableAnnotationComposer
 
   GeneratedColumn<int> get cacheLimitMB => $composableBuilder(
     column: $table.cacheLimitMB,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get videoCacheLimitMB => $composableBuilder(
+    column: $table.videoCacheLimitMB,
     builder: (column) => column,
   );
 
@@ -4977,6 +5045,7 @@ class $$AppConfigTableTableManager
                 Value<DoublePageMode> doublePageMode = const Value.absent(),
                 Value<bool> crossChapter = const Value.absent(),
                 Value<int> cacheLimitMB = const Value.absent(),
+                Value<int> videoCacheLimitMB = const Value.absent(),
                 Value<int> thumbnailConcurrency = const Value.absent(),
                 Value<AutoSyncInterval> autoSyncInterval = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
@@ -4987,6 +5056,7 @@ class $$AppConfigTableTableManager
                 doublePageMode: doublePageMode,
                 crossChapter: crossChapter,
                 cacheLimitMB: cacheLimitMB,
+                videoCacheLimitMB: videoCacheLimitMB,
                 thumbnailConcurrency: thumbnailConcurrency,
                 autoSyncInterval: autoSyncInterval,
                 updatedAt: updatedAt,
@@ -4999,6 +5069,7 @@ class $$AppConfigTableTableManager
                 Value<DoublePageMode> doublePageMode = const Value.absent(),
                 Value<bool> crossChapter = const Value.absent(),
                 Value<int> cacheLimitMB = const Value.absent(),
+                Value<int> videoCacheLimitMB = const Value.absent(),
                 Value<int> thumbnailConcurrency = const Value.absent(),
                 Value<AutoSyncInterval> autoSyncInterval = const Value.absent(),
                 Value<DateTime> updatedAt = const Value.absent(),
@@ -5009,6 +5080,7 @@ class $$AppConfigTableTableManager
                 doublePageMode: doublePageMode,
                 crossChapter: crossChapter,
                 cacheLimitMB: cacheLimitMB,
+                videoCacheLimitMB: videoCacheLimitMB,
                 thumbnailConcurrency: thumbnailConcurrency,
                 autoSyncInterval: autoSyncInterval,
                 updatedAt: updatedAt,

@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:resource_viewer/data/services/video_segment_cache_service.dart';
 import 'package:resource_viewer/data/services/video_stream_service.dart';
 import 'package:resource_viewer/domain/models/file_entry.dart';
 import 'package:resource_viewer/shared/file_source/file_source.dart';
@@ -11,9 +12,17 @@ void main() {
     late VideoStreamService service;
     late _FakeFileSource fileSource;
     late HttpClient client;
+    late Directory cacheDirectory;
 
-    setUp(() {
-      service = VideoStreamService();
+    setUp(() async {
+      cacheDirectory = await Directory.systemTemp.createTemp(
+        'video_stream_test_',
+      );
+      service = VideoStreamService(
+        cacheService: VideoSegmentCacheService(
+          cacheDirectory: cacheDirectory.path,
+        ),
+      );
       fileSource = _FakeFileSource(
         Uint8List.fromList(List<int>.generate(100, (index) => index)),
       );
@@ -23,9 +32,10 @@ void main() {
     tearDown(() async {
       client.close(force: true);
       await service.dispose();
+      await cacheDirectory.delete(recursive: true);
     });
 
-    test('translates HTTP Range requests to FileSource.streamRange', () async {
+    test('translates HTTP Range requests through the segment cache', () async {
       final handle = await service.register(
         fileSource: fileSource,
         relativePath: 'movies/movie.mp4',
@@ -45,12 +55,12 @@ void main() {
       expect(bytes, List<int>.generate(10, (index) => index + 10));
       expect(fileSource.reads.single, (
         path: 'movies/movie.mp4',
-        offset: 10,
-        length: 10,
+        offset: 0,
+        length: 100,
       ));
     });
 
-    test('serves each range request via an independent stream', () async {
+    test('reuses cached segments across range requests', () async {
       final handle = await service.register(
         fileSource: fileSource,
         relativePath: 'movies/movie.mp4',
@@ -69,13 +79,54 @@ void main() {
 
       expect(secondResponse.statusCode, HttpStatus.partialContent);
       expect(secondBytes, List<int>.generate(10, (index) => index + 20));
-      // 流式后端无窗口缓存：两次请求各自发起一次 streamRange 调用。
-      expect(fileSource.reads, hasLength(2));
-      expect(fileSource.reads.last, (
+      expect(fileSource.reads, hasLength(1));
+      expect(fileSource.reads.single, (
         path: 'movies/movie.mp4',
-        offset: 20,
-        length: 10,
+        offset: 0,
+        length: 100,
       ));
+    });
+
+    test('returns 200 for full GET and HEAD without a range', () async {
+      final handle = await service.register(
+        fileSource: fileSource,
+        relativePath: 'movies/movie.mp4',
+        fileSize: 100,
+      );
+
+      final getResponse = await (await client.getUrl(handle.uri)).close();
+      expect(getResponse.statusCode, HttpStatus.ok);
+      expect(await _readAll(getResponse), fileSource.bytes);
+
+      final headResponse = await (await client.headUrl(handle.uri)).close();
+      expect(headResponse.statusCode, HttpStatus.ok);
+      expect(headResponse.contentLength, 100);
+      expect(await _readAll(headResponse), isEmpty);
+    });
+
+    test('serves ranges that cross cache segment boundaries', () async {
+      final size = VideoSegmentCacheService.segmentSize + 32;
+      final largeSource = _FakeFileSource(
+        Uint8List.fromList(List<int>.generate(size, (index) => index % 251)),
+      );
+      final handle = await service.register(
+        fileSource: largeSource,
+        relativePath: 'movies/large.mp4',
+        fileSize: size,
+      );
+      final start = VideoSegmentCacheService.segmentSize - 8;
+      final request = await client.getUrl(handle.uri);
+      request.headers.set(
+        HttpHeaders.rangeHeader,
+        'bytes=$start-${start + 15}',
+      );
+      final response = await request.close();
+
+      expect(response.statusCode, HttpStatus.partialContent);
+      expect(
+        await _readAll(response),
+        largeSource.bytes.sublist(start, start + 16),
+      );
     });
 
     test('returns 416 for unsatisfiable ranges', () async {
@@ -121,7 +172,7 @@ Future<List<int>> _readAll(HttpClientResponse response) {
   });
 }
 
-class _FakeFileSource implements FileSource {
+class _FakeFileSource extends FileSource {
   _FakeFileSource(this.bytes);
 
   final Uint8List bytes;

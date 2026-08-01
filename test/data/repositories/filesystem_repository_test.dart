@@ -148,7 +148,7 @@ class _TestFileSourceFactory extends FileSourceFactory {
   }) async => this.source;
 }
 
-class _CountingFileSource implements FileSource {
+class _CountingFileSource extends FileSource {
   int listCallCount = 0;
   Future<List<FileEntry>>? nextResult;
 

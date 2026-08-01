@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../../../data/repositories/settings_repository.dart';
 import '../../../../data/services/thumbnail_cache_service.dart';
+import '../../../../data/services/video_segment_cache_service.dart';
 import '../../../../domain/core/result.dart';
 import '../../../../domain/models/app_config.dart';
 import '../../../core/view_models/base_view_model.dart';
@@ -14,11 +15,13 @@ class SettingsViewModel extends BaseViewModel {
   SettingsViewModel({
     required this._settingsRepository,
     required this._thumbnailCacheService,
+    required this._videoSegmentCacheService,
     this.cacheSizeRefreshDebounce = const Duration(milliseconds: 500),
   });
 
   final SettingsRepository _settingsRepository;
   final ThumbnailCacheService _thumbnailCacheService;
+  final VideoSegmentCacheService _videoSegmentCacheService;
   final Duration cacheSizeRefreshDebounce;
 
   // ---- 配置数据 ----
@@ -34,6 +37,14 @@ class SettingsViewModel extends BaseViewModel {
   String? get cacheDirectory => _cacheDirectory;
   bool _isClearingCache = false;
   bool get isClearingCache => _isClearingCache;
+  int _videoCacheSizeBytes = 0;
+  int get videoCacheSizeBytes => _videoCacheSizeBytes;
+  int _videoCacheCapacityBytes = VideoSegmentCacheService.defaultCapacity;
+  int get videoCacheCapacityBytes => _videoCacheCapacityBytes;
+  String? _videoCacheDirectory;
+  String? get videoCacheDirectory => _videoCacheDirectory;
+  bool _isClearingVideoCache = false;
+  bool get isClearingVideoCache => _isClearingVideoCache;
 
   // ---- 订阅 ----
   StreamSubscription<Result<AppConfig>>? _configSubscription;
@@ -67,6 +78,14 @@ class SettingsViewModel extends BaseViewModel {
         if (_cacheCapacityBytes >= ThumbnailCacheService.minCapacity) {
           _thumbnailCacheService.setCapacity(_cacheCapacityBytes);
         }
+        _videoCacheCapacityBytes = value.videoCacheLimitMB * 1024 * 1024;
+        if (_videoCacheCapacityBytes >= VideoSegmentCacheService.minCapacity) {
+          unawaited(
+            _videoSegmentCacheService.setCapacityBytes(
+              _videoCacheCapacityBytes,
+            ),
+          );
+        }
       case Err():
         break; // setResult will handle state
     }
@@ -79,9 +98,14 @@ class SettingsViewModel extends BaseViewModel {
       _cacheSizeBytes = await _thumbnailCacheService.getSize();
       _cacheCapacityBytes = _thumbnailCacheService.getCapacity();
       _cacheDirectory = await _thumbnailCacheService.getCacheDirectory();
+      _videoCacheSizeBytes = await _videoSegmentCacheService.getSize();
+      _videoCacheCapacityBytes = _videoSegmentCacheService.getCapacity();
+      _videoCacheDirectory = await _videoSegmentCacheService
+          .getCacheDirectory();
     } on FileSystemException {
       // 缓存目录暂不可读，不阻塞设置页
       _cacheSizeBytes = 0;
+      _videoCacheSizeBytes = 0;
     } catch (e) {
       // 非预期的异常仍需记录，便于排查
       debugPrint('SettingsViewModel: 读取缓存信息失败 — $e');
@@ -145,10 +169,25 @@ class SettingsViewModel extends BaseViewModel {
     _setUpdateResult(result);
   }
 
+  Future<void> setVideoCacheLimitMB(int limitMB) async {
+    final clamped = limitMB < 128 ? 128 : limitMB;
+    final result = await _settingsRepository.updateVideoCacheLimitMB(clamped);
+    if (result is Ok<AppConfig>) {
+      _videoCacheCapacityBytes = clamped * 1024 * 1024;
+      await _videoSegmentCacheService.setCapacityBytes(
+        _videoCacheCapacityBytes,
+      );
+      await _refreshCacheInfo();
+    }
+    _setUpdateResult(result);
+  }
+
   /// 缩略图加载并发数
   Future<void> setThumbnailConcurrency(int n) async {
     final clamped = n.clamp(1, 8);
-    final result = await _settingsRepository.updateThumbnailConcurrency(clamped);
+    final result = await _settingsRepository.updateThumbnailConcurrency(
+      clamped,
+    );
     _setUpdateResult(result);
   }
 
@@ -162,6 +201,18 @@ class SettingsViewModel extends BaseViewModel {
       // 清理失败，下次重试
     } finally {
       _isClearingCache = false;
+      await _refreshCacheInfo();
+    }
+  }
+
+  Future<void> clearVideoCache() async {
+    _isClearingVideoCache = true;
+    notifyListeners();
+    try {
+      await _videoSegmentCacheService.clearCache();
+      _videoCacheSizeBytes = 0;
+    } finally {
+      _isClearingVideoCache = false;
       await _refreshCacheInfo();
     }
   }
@@ -180,6 +231,10 @@ class SettingsViewModel extends BaseViewModel {
       if (_cacheCapacityBytes >= ThumbnailCacheService.minCapacity) {
         _thumbnailCacheService.setCapacity(_cacheCapacityBytes);
       }
+      _videoCacheCapacityBytes = _config!.videoCacheLimitMB * 1024 * 1024;
+      await _videoSegmentCacheService.setCapacityBytes(
+        _videoCacheCapacityBytes,
+      );
     }
   }
 

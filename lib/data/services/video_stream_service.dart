@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../../shared/file_source/file_source.dart';
+import 'video_segment_cache_service.dart';
 
 class VideoStreamHandle {
   const VideoStreamHandle({required this.token, required this.uri});
@@ -14,14 +15,14 @@ class VideoStreamHandle {
 
 class _VideoStreamEntry {
   _VideoStreamEntry({
-    required this.fileSource,
     required this.relativePath,
     required this.fileSize,
+    required this.cacheSession,
   });
 
-  final FileSource fileSource;
   final String relativePath;
   final int fileSize;
+  final VideoSegmentCacheSession cacheSession;
 }
 
 class _ByteRange {
@@ -35,8 +36,13 @@ class _ByteRange {
 
 /// Local HTTP bridge for media_kit playback of non-local FileSource videos.
 class VideoStreamService {
-  VideoStreamService({Random? random}) : _random = random ?? Random.secure();
+  VideoStreamService({VideoSegmentCacheService? cacheService, Random? random})
+    : _cacheService = cacheService ?? VideoSegmentCacheService(),
+      _ownsCacheService = cacheService == null,
+      _random = random ?? Random.secure();
 
+  final VideoSegmentCacheService _cacheService;
+  final bool _ownsCacheService;
   final Random _random;
   final Map<String, _VideoStreamEntry> _entries = {};
   HttpServer? _server;
@@ -45,10 +51,13 @@ class VideoStreamService {
     required FileSource fileSource,
     required String relativePath,
     required int fileSize,
+    DateTime? modifiedAt,
   }) async {
+    final stat = fileSize <= 0 || modifiedAt == null
+        ? await fileSource.stat(relativePath)
+        : null;
     var resolvedFileSize = fileSize;
     if (resolvedFileSize <= 0) {
-      final stat = await fileSource.stat(relativePath);
       resolvedFileSize = stat?.size?.toInt() ?? 0;
     }
     if (resolvedFileSize <= 0) {
@@ -58,12 +67,24 @@ class VideoStreamService {
         'must be positive',
       );
     }
-    final server = await _ensureServer();
-    final token = _newToken();
-    _entries[token] = _VideoStreamEntry(
+    final cacheSession = await _cacheService.openSession(
       fileSource: fileSource,
       relativePath: relativePath,
       fileSize: resolvedFileSize,
+      modifiedAt: modifiedAt ?? stat?.modifiedAt,
+    );
+    late final HttpServer server;
+    try {
+      server = await _ensureServer();
+    } catch (_) {
+      await cacheSession.close();
+      rethrow;
+    }
+    final token = _newToken();
+    _entries[token] = _VideoStreamEntry(
+      relativePath: relativePath,
+      fileSize: cacheSession.fileSize,
+      cacheSession: cacheSession,
     );
     return VideoStreamHandle(
       token: token,
@@ -77,14 +98,18 @@ class VideoStreamService {
   }
 
   Future<void> revoke(VideoStreamHandle handle) async {
-    _entries.remove(handle.token);
+    final entry = _entries.remove(handle.token);
+    await entry?.cacheSession.close();
   }
 
   Future<void> dispose() async {
+    final entries = _entries.values.toList();
     _entries.clear();
+    await Future.wait(entries.map((entry) => entry.cacheSession.close()));
     final server = _server;
     _server = null;
     await server?.close(force: true);
+    if (_ownsCacheService) await _cacheService.dispose();
   }
 
   Future<HttpServer> _ensureServer() async {
@@ -120,50 +145,51 @@ class VideoStreamService {
         return;
       }
 
-      final range = _parseRange(
-        request.headers.value(HttpHeaders.rangeHeader),
-        entry.fileSize,
-      );
+      final rangeHeader = request.headers.value(HttpHeaders.rangeHeader);
+      final hasRange = rangeHeader != null && rangeHeader.isNotEmpty;
+      final range = _parseRange(rangeHeader, entry.fileSize);
       if (range == null) {
         await _closeRangeNotSatisfiable(request.response, entry.fileSize);
         return;
       }
 
       final response = request.response;
-      response.statusCode = HttpStatus.partialContent;
+      response.statusCode = hasRange
+          ? HttpStatus.partialContent
+          : HttpStatus.ok;
       response.headers
         ..set(HttpHeaders.acceptRangesHeader, 'bytes')
         ..set(HttpHeaders.contentTypeHeader, _contentType(entry.relativePath))
-        ..set(
+        ..set(HttpHeaders.contentLengthHeader, range.length);
+      if (hasRange) {
+        response.headers.set(
           HttpHeaders.contentRangeHeader,
           'bytes ${range.start}-${range.end}/${entry.fileSize}',
-        )
-        ..set(HttpHeaders.contentLengthHeader, range.length);
+        );
+      }
 
       if (request.method == 'HEAD') {
         await response.close();
         return;
       }
 
-      // 流式管道：fileSource.streamRange 产出 1MB chunk，`await for` 循环
-      // 将每个 chunk 直接写入 HTTP 响应。loopback 下 mpv 持续从 socket
-      // 读取以填充 demuxer 缓存；当 demuxer 缓存满时 mpv 减速，socket
-      // 缓冲堆积，`response.add` 自然阻塞，循环暂停读取——形成"读取速率
-      // 匹配播放消耗"的平滑流，消除窗口缓存模式的突发 gap（2x 倍速下
-      // demuxer 缓存桥接不了 8MB 读间隙的根因）。
-      // 同时单条流只占用一个 SMB worker（持久句柄），不再因预取占用两个
-      // worker 而饿死图片加载。
-      await for (final chunk in entry.fileSource.streamRange(
-        entry.relativePath,
+      await for (final chunk in entry.cacheSession.streamRange(
         offset: range.start,
         length: range.length,
       )) {
         response.add(chunk);
+        // HttpResponse.add 本身不提供可等待的背压；逐段 flush 可在 mpv
+        // 关闭旧 Range 请求（例如 seek）后尽快中止远端读取。
+        await response.flush();
       }
       await response.close();
     } catch (_) {
-      request.response.statusCode = HttpStatus.internalServerError;
-      await request.response.close();
+      try {
+        request.response.statusCode = HttpStatus.internalServerError;
+        await request.response.close();
+      } catch (_) {
+        // 客户端已断开时无需再次处理。
+      }
     }
   }
 

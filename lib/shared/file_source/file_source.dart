@@ -2,6 +2,17 @@ import 'dart:typed_data';
 
 import '../../domain/models/file_entry.dart';
 
+/// 可复用的随机读取会话。
+///
+/// 视频播放期间保持底层文件句柄打开，避免每个分段都重新打开远端文件。
+abstract class RangeReadSession {
+  int get fileSize;
+
+  Future<Uint8List> read({required int offset, required int length});
+
+  Future<void> close();
+}
+
 /// 统一文件访问接口（策略模式）
 ///
 /// 本地文件系统 / SMB / FTP / WebDAV 均实现此接口。
@@ -34,6 +45,22 @@ abstract class FileSource {
     required int offset,
     required int length,
   });
+
+  /// 打开一个可复用的随机读取会话。
+  ///
+  /// 默认实现仍委托 [readRange]；SMB、本地文件等可覆盖以复用底层句柄。
+  Future<RangeReadSession> openRangeReadSession(String relativePath) async {
+    final entry = await stat(relativePath);
+    final size = entry?.size?.toInt() ?? 0;
+    if (size <= 0) {
+      throw ArgumentError.value(size, 'fileSize', 'must be positive');
+    }
+    return _DelegatingRangeReadSession(
+      fileSource: this,
+      relativePath: relativePath,
+      fileSize: size,
+    );
+  }
 
   /// 流式读取文件的一段字节（适用于视频 HTTP Range 代理）。
   ///
@@ -73,4 +100,31 @@ abstract class FileSource {
   /// 本地源：空操作。
   /// SMB：断开网络连接。
   Future<void> disconnect();
+}
+
+class _DelegatingRangeReadSession implements RangeReadSession {
+  _DelegatingRangeReadSession({
+    required this.fileSource,
+    required this.relativePath,
+    required this.fileSize,
+  });
+
+  final FileSource fileSource;
+  final String relativePath;
+
+  @override
+  final int fileSize;
+
+  bool _closed = false;
+
+  @override
+  Future<Uint8List> read({required int offset, required int length}) {
+    if (_closed) throw StateError('RangeReadSession is closed');
+    return fileSource.readRange(relativePath, offset: offset, length: length);
+  }
+
+  @override
+  Future<void> close() async {
+    _closed = true;
+  }
 }

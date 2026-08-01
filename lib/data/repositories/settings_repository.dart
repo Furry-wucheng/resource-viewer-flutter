@@ -120,6 +120,22 @@ class SettingsRepository {
     }
   }
 
+  /// 更新 SMB 视频缓存容量上限（MB）
+  Future<Result<domain.AppConfig>> updateVideoCacheLimitMB(int limitMB) async {
+    try {
+      await _db.updateAppConfig(
+        AppConfigCompanion(
+          id: const Value(1),
+          videoCacheLimitMB: Value(limitMB),
+          updatedAt: Value(DateTime.now()),
+        ),
+      );
+      return getConfig();
+    } catch (e) {
+      return Err(DatabaseError('更新视频缓存容量失败', cause: e));
+    }
+  }
+
   /// 更新缩略图加载并发数
   Future<Result<domain.AppConfig>> updateThumbnailConcurrency(int n) async {
     try {
@@ -159,6 +175,7 @@ class SettingsRepository {
       doublePageMode: _toDomainDoublePageMode(row.doublePageMode),
       crossChapter: row.crossChapter,
       cacheLimitMB: row.cacheLimitMB,
+      videoCacheLimitMB: row.videoCacheLimitMB,
       thumbnailConcurrency: row.thumbnailConcurrency,
       autoSyncInterval: _toDomainAutoSyncInterval(row.autoSyncInterval),
       updatedAt: row.updatedAt,
@@ -185,13 +202,14 @@ class SettingsRepository {
         DoublePageMode.double => domain.DoublePageMode.double,
       };
 
-  domain.AutoSyncInterval _toDomainAutoSyncInterval(AutoSyncInterval interval) =>
-      switch (interval) {
-        AutoSyncInterval.off => domain.AutoSyncInterval.off,
-        AutoSyncInterval.minutes15 => domain.AutoSyncInterval.minutes15,
-        AutoSyncInterval.minutes30 => domain.AutoSyncInterval.minutes30,
-        AutoSyncInterval.hour1 => domain.AutoSyncInterval.hour1,
-      };
+  domain.AutoSyncInterval _toDomainAutoSyncInterval(
+    AutoSyncInterval interval,
+  ) => switch (interval) {
+    AutoSyncInterval.off => domain.AutoSyncInterval.off,
+    AutoSyncInterval.minutes15 => domain.AutoSyncInterval.minutes15,
+    AutoSyncInterval.minutes30 => domain.AutoSyncInterval.minutes30,
+    AutoSyncInterval.hour1 => domain.AutoSyncInterval.hour1,
+  };
 
   AppThemeMode _toDriftThemeMode(domain.AppThemeMode mode) => switch (mode) {
     domain.AppThemeMode.system => AppThemeMode.system,

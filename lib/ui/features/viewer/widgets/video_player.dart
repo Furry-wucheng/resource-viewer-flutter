@@ -54,6 +54,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   late final VideoStreamService _streamService;
   late final StreamSubscription<Duration> _positionSubscription;
   late final StreamSubscription<Duration?> _durationSubscription;
+  late final StreamSubscription<bool> _bufferingSubscription;
   bool _speedMode = false;
   double _speed = 1;
   double _dragOriginY = 0;
@@ -69,6 +70,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   int _seekGeneration = 0;
   Timer? _seekSettleTimer;
   VideoStreamHandle? _streamHandle;
+  bool _isBuffering = false;
+  DateTime? _bufferingStartedAt;
 
   static const _speedSteps = <double>[1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
@@ -96,6 +99,24 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       _lastKnownDuration = duration;
       if (mounted) setState(() {});
     });
+    _bufferingSubscription = _player.stream.buffering.listen((buffering) {
+      if (_isBuffering == buffering) return;
+      _isBuffering = buffering;
+      if (buffering) {
+        _bufferingStartedAt = DateTime.now();
+      } else {
+        final startedAt = _bufferingStartedAt;
+        if (startedAt != null &&
+            widget.source.kind == VideoMediaSourceKind.proxiedFile) {
+          debugPrint(
+            'SMB 视频缓冲结束: '
+            '${DateTime.now().difference(startedAt).inMilliseconds}ms',
+          );
+        }
+        _bufferingStartedAt = null;
+      }
+      if (mounted) setState(() {});
+    });
     widget.playbackController?._attach(_player);
     _controller = VideoController(_player);
     unawaited(_open(widget.source));
@@ -119,6 +140,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
     _seekSettleTimer?.cancel();
     unawaited(_positionSubscription.cancel());
     unawaited(_durationSubscription.cancel());
+    unawaited(_bufferingSubscription.cancel());
     unawaited(_revokeStreamHandle());
     widget.playbackController?._detach(_player);
     _player.dispose();
@@ -149,25 +171,52 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
             child: Video(controller: _controller, controls: NoVideoControls),
           ),
           // 播放/暂停按钮（加载时显示）
-          StreamBuilder<bool>(
-            stream: _player.stream.playing,
-            builder: (context, snapshot) {
-              final isPlaying = snapshot.data ?? false;
-              if (isPlaying) return const SizedBox.shrink();
-              return Container(
-                decoration: BoxDecoration(
-                  color: Colors.black45,
-                  shape: BoxShape.circle,
+          if (_isBuffering &&
+              widget.source.kind == VideoMediaSourceKind.proxiedFile)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    ),
+                    SizedBox(width: 12),
+                    Text('SMB 缓冲中', style: TextStyle(color: Colors.white)),
+                  ],
                 ),
-                padding: const EdgeInsets.all(12),
-                child: const Icon(
-                  Icons.play_arrow,
-                  color: Colors.white,
-                  size: 48,
-                ),
-              );
-            },
-          ),
+              ),
+            )
+          else
+            StreamBuilder<bool>(
+              stream: _player.stream.playing,
+              builder: (context, snapshot) {
+                final isPlaying = snapshot.data ?? false;
+                if (isPlaying) return const SizedBox.shrink();
+                return Container(
+                  decoration: const BoxDecoration(
+                    color: Colors.black45,
+                    shape: BoxShape.circle,
+                  ),
+                  padding: const EdgeInsets.all(12),
+                  child: const Icon(
+                    Icons.play_arrow,
+                    color: Colors.white,
+                    size: 48,
+                  ),
+                );
+              },
+            ),
           Positioned(
             left: 0,
             right: 0,
@@ -267,6 +316,8 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
   Future<void> _open(VideoMediaSource source) async {
     await _revokeStreamHandle();
     if (!mounted) return;
+    await _applyPlaybackProfile(source);
+    if (!mounted) return;
 
     if (source.kind == VideoMediaSourceKind.localFile) {
       await _player.open(Media(source.path!), play: widget.active);
@@ -278,6 +329,7 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       fileSource: source.fileSource!,
       relativePath: source.relativePath!,
       fileSize: source.fileSize!,
+      modifiedAt: source.modifiedAt,
     );
     if (!mounted) {
       await _streamService.revoke(handle);
@@ -302,8 +354,39 @@ class _VideoPlayerWidgetState extends State<VideoPlayerWidget> {
       VideoMediaSourceKind.proxiedFile =>
         identical(a.fileSource, b.fileSource) &&
             a.relativePath == b.relativePath &&
-            a.fileSize == b.fileSize,
+            a.fileSize == b.fileSize &&
+            a.modifiedAt == b.modifiedAt,
     };
+  }
+
+  Future<void> _applyPlaybackProfile(VideoMediaSource source) async {
+    final platform = _player.platform;
+    if (platform is! NativePlayer) return;
+    final properties = source.kind == VideoMediaSourceKind.proxiedFile
+        ? const <String, String>{
+            'demuxer-max-bytes': '134217728',
+            'demuxer-max-back-bytes': '16777216',
+            'cache': 'yes',
+            'cache-secs': '60',
+            'cache-pause': 'yes',
+            'cache-pause-initial': 'yes',
+            'cache-pause-wait': '8',
+            'stream-buffer-size': '4MiB',
+            'cache-on-disk': 'no',
+          }
+        : const <String, String>{
+            'demuxer-max-bytes': '33554432',
+            'demuxer-max-back-bytes': '33554432',
+            'cache': 'auto',
+            'cache-pause': 'yes',
+            'cache-pause-initial': 'no',
+            'cache-pause-wait': '1',
+            'stream-buffer-size': '128KiB',
+            'cache-on-disk': 'no',
+          };
+    for (final property in properties.entries) {
+      await platform.setProperty(property.key, property.value);
+    }
   }
 
   void _updateSpeedMode(LongPressMoveUpdateDetails details) {

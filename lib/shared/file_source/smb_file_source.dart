@@ -51,13 +51,6 @@ class SmbFileSource implements FileSource {
   /// SMB 连接池
   SmbPoolClient? _pool;
 
-  /// 视频流式读取的 LRU 字节缓存：offset → chunk。
-  /// mpv 在 2x 长时间播放或 seek 来回时会重复请求已读字节范围，
-  /// 命中缓存直接返回不走 SMB，避免重复网络读取导致的卡顿。
-  final Map<int, Uint8List> _streamRangeCache = {};
-  final List<int> _streamRangeLru = [];
-  static const int _streamRangeCacheMaxEntries = 64;
-
   /// 确保连接池已创建
   Future<SmbPoolClient> _ensurePool() async {
     if (_pool != null) return _pool!;
@@ -172,63 +165,33 @@ class SmbFileSource implements FileSource {
   }
 
   @override
+  Future<RangeReadSession> openRangeReadSession(String relativePath) async {
+    final pool = await _ensurePool();
+    final smbPath = _toSmbPath(relativePath);
+    final (handle, size) = await pool.openFileWithSize(smbPath);
+    return _SmbRangeReadSession(pool: pool, handle: handle, fileSize: size);
+  }
+
+  @override
   Stream<Uint8List> streamRange(
     String relativePath, {
     required int offset,
     required int length,
   }) async* {
-    final pool = await _ensurePool();
-    final smbPath = _toSmbPath(relativePath);
-    // 自己管理持久句柄 + LRU 缓存，不委托 pool.streamRange：
-    //   - 持久句柄（open + 循环 readFromHandle + close）降低网络开销
-    //   - LRU 缓存让 mpv 重复 range 请求命中内存、不走 SMB
-    //     （2x 长时间播放 / seek 来回时 mpv 会重复请求已读字节）
-    final (handle, size) = await pool.openFileWithSize(smbPath);
+    final session = await openRangeReadSession(relativePath);
     try {
-      final end = (offset + length).clamp(0, size);
-      var pos = offset.clamp(0, size);
+      final end = (offset + length).clamp(0, session.fileSize);
+      var pos = offset.clamp(0, session.fileSize);
       const chunkSize = 1024 * 1024;
       while (pos < end) {
         final toRead = (end - pos) < chunkSize ? (end - pos) : chunkSize;
-        // 查缓存（精确 offset 匹配；mpv 重复请求相同 range 时 offset 一致）
-        final cached = _streamRangeCache[pos];
-        if (cached != null) {
-          // 截断到当前需要的大小（末尾零头块可能两次请求长度不同）
-          final take = cached.length < toRead ? cached.length : toRead;
-          yield take == cached.length
-              ? cached
-              : Uint8List.sublistView(cached, 0, take);
-          _touchStreamRangeLru(pos);
-          pos += take;
-          continue;
-        }
-        final chunk = await pool.readFromHandle(
-          handle,
-          offset: pos,
-          length: toRead,
-        );
+        final chunk = await session.read(offset: pos, length: toRead);
         if (chunk.isEmpty) break;
-        _putStreamRangeCache(pos, chunk);
         yield chunk;
         pos += chunk.length;
       }
     } finally {
-      await pool.closeHandle(handle);
-    }
-  }
-
-  void _touchStreamRangeLru(int offset) {
-    _streamRangeLru.remove(offset);
-    _streamRangeLru.add(offset);
-  }
-
-  void _putStreamRangeCache(int offset, Uint8List bytes) {
-    _streamRangeCache[offset] = bytes;
-    _touchStreamRangeLru(offset);
-    while (_streamRangeCache.length > _streamRangeCacheMaxEntries &&
-        _streamRangeLru.isNotEmpty) {
-      final oldest = _streamRangeLru.removeAt(0);
-      _streamRangeCache.remove(oldest);
+      await session.close();
     }
   }
 
@@ -316,6 +279,46 @@ class SmbFileSource implements FileSource {
   }
 }
 
+class _SmbRangeReadSession implements RangeReadSession {
+  _SmbRangeReadSession({
+    required this.pool,
+    required this.handle,
+    required this.fileSize,
+  });
+
+  final SmbPoolClient pool;
+  final Smb2PoolHandle handle;
+
+  @override
+  final int fileSize;
+
+  bool _closed = false;
+
+  @override
+  Future<Uint8List> read({required int offset, required int length}) {
+    if (_closed) throw StateError('RangeReadSession is closed');
+    if (offset < 0 || length < 0) {
+      throw ArgumentError('offset and length must be non-negative');
+    }
+    if (length == 0 || offset >= fileSize) {
+      return Future.value(Uint8List(0));
+    }
+    final available = fileSize - offset;
+    return pool.readFromHandle(
+      handle,
+      offset: offset,
+      length: length < available ? length : available,
+    );
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await pool.closeHandle(handle);
+  }
+}
+
 typedef SmbPoolConnector =
     Future<SmbPoolClient> Function({
       required String host,
@@ -389,8 +392,7 @@ class _DartSmbPoolClient implements SmbPoolClient {
   }) => pool.readFromHandle(handle, offset: offset, length: length);
 
   @override
-  Future<void> closeHandle(Smb2PoolHandle handle) =>
-      pool.closeHandle(handle);
+  Future<void> closeHandle(Smb2PoolHandle handle) => pool.closeHandle(handle);
 
   @override
   Stream<Uint8List> streamRange(

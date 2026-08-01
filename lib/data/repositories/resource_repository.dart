@@ -366,6 +366,18 @@ class ResourceRepository {
     }
   }
 
+  /// 获取缩略图缺失的资源
+  Future<Result<List<domain.Resource>>> getResourcesWithoutThumbnails({
+    int limit = 500,
+  }) async {
+    try {
+      final rows = await _db.getResourcesWithoutThumbnails(limit: limit);
+      return Ok(rows.map(_toDomain).toList());
+    } catch (e) {
+      return Err(DatabaseError('获取无缩略图资源失败', cause: e));
+    }
+  }
+
   /// 按标签筛选资源
   Future<Result<List<domain.Resource>>> filterByTags(
     List<String> tagIds,

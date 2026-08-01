@@ -55,6 +55,7 @@ class FileSequenceViewerPage extends StatelessWidget {
       fileSource: fileSource,
       relativePath: entry.path,
       fileSize: entry.size?.toInt() ?? 0,
+      modifiedAt: entry.modifiedAt,
     );
   }
 

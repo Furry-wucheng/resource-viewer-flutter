@@ -7,6 +7,7 @@ import 'package:resource_viewer/data/repositories/filesystem_repository.dart';
 import 'package:resource_viewer/data/repositories/resource_repository.dart';
 import 'package:resource_viewer/data/repositories/tag_repository.dart';
 import 'package:resource_viewer/data/repositories/thumbnail_repository.dart';
+import 'package:resource_viewer/data/services/thumbnail_scheduler_service.dart';
 import 'package:resource_viewer/domain/core/result.dart';
 import 'package:resource_viewer/domain/models/file_entry.dart';
 import 'package:resource_viewer/domain/models/resource.dart';
@@ -36,9 +37,14 @@ class _MockFileSourceFactory extends Mock implements FileSourceFactory {}
 class _MockFileSource extends Mock implements FileSource {}
 
 void main() {
+  late ThumbnailSchedulerService scheduler;
+
   setUp(() {
     SharedPreferences.setMockInitialValues({});
+    scheduler = ThumbnailSchedulerService(concurrency: 1);
   });
+
+  tearDown(() => scheduler.dispose());
 
   test('含深层视频的文件夹不会被当作空资源跳过', () async {
     final filesystem = _MockFilesystemRepository();
@@ -111,6 +117,7 @@ void main() {
       tagRepository: tags,
       thumbnailRepository: thumbnails,
       fileSourceFactory: sourceFactory,
+      scheduler: scheduler,
     );
     var notifications = 0;
     viewModel.addListener(() => notifications++);
@@ -183,6 +190,7 @@ void main() {
       tagRepository: tags,
       thumbnailRepository: thumbnails,
       fileSourceFactory: sourceFactory,
+      scheduler: scheduler,
     );
 
     await viewModel.loadDirectory('');
@@ -238,6 +246,7 @@ void main() {
       tagRepository: tags,
       thumbnailRepository: thumbnails,
       fileSourceFactory: sourceFactory,
+      scheduler: scheduler,
       thumbnailConcurrency: 1,
     );
 
@@ -346,6 +355,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.addResourcePaths(
@@ -359,6 +369,7 @@ void main() {
       expect(value.added, 2);
       expect(value.skipped, 0);
       expect(value.addedResourceIds, hasLength(2));
+      await pumpEventQueue();
       verify(
         () => thumbnails.generate(
           any(),
@@ -410,6 +421,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.addResourcePaths(
@@ -445,6 +457,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.addResourcePaths(
@@ -518,6 +531,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       await viewModel.loadDirectory('');
@@ -582,6 +596,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       await viewModel.loadDirectory('');
@@ -641,6 +656,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       await viewModel.loadDirectory('');
@@ -681,6 +697,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       await viewModel.loadDirectory('');
@@ -721,6 +738,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.applyTagsToResources(
@@ -756,6 +774,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.applyTagsToResources(
@@ -787,6 +806,7 @@ void main() {
         tagRepository: tags,
         thumbnailRepository: thumbnails,
         fileSourceFactory: sourceFactory,
+        scheduler: scheduler,
       );
 
       final result = await viewModel.applyTagsToResources([], ['tag1']);

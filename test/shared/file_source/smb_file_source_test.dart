@@ -143,6 +143,36 @@ void main() {
       verify(() => pool.disconnect()).called(1);
     });
 
+    test('range read session reuses one SMB handle and closes once', () async {
+      final handle = MockSmb2PoolHandle();
+      when(
+        () => pool.openFileWithSize('movie.mp4'),
+      ).thenAnswer((_) async => (handle, 100));
+      when(
+        () => pool.readFromHandle(handle, offset: 10, length: 20),
+      ).thenAnswer((_) async => Uint8List(20));
+      when(
+        () => pool.readFromHandle(handle, offset: 30, length: 20),
+      ).thenAnswer((_) async => Uint8List(20));
+      when(() => pool.closeHandle(handle)).thenAnswer((_) async {});
+
+      final session = await source.openRangeReadSession('movie.mp4');
+      expect(session.fileSize, 100);
+      expect(await session.read(offset: 10, length: 20), hasLength(20));
+      expect(await session.read(offset: 30, length: 20), hasLength(20));
+      await session.close();
+      await session.close();
+
+      verify(() => pool.openFileWithSize('movie.mp4')).called(1);
+      verify(
+        () => pool.readFromHandle(handle, offset: 10, length: 20),
+      ).called(1);
+      verify(
+        () => pool.readFromHandle(handle, offset: 30, length: 20),
+      ).called(1);
+      verify(() => pool.closeHandle(handle)).called(1);
+    });
+
     test('testConnection rethrows typed SMB errors', () async {
       const error = Smb2Exception('bad credentials', 13, Smb2ErrorType.auth);
       when(() => pool.echo()).thenThrow(error);

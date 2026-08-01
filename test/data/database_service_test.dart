@@ -32,6 +32,7 @@ void main() {
     expect(config.doublePageMode, DoublePageMode.auto);
     expect(config.crossChapter, isTrue);
     expect(config.cacheLimitMB, 500);
+    expect(config.videoCacheLimitMB, 500);
     expect(config.autoSyncInterval, AutoSyncInterval.off);
   });
 

@@ -11,12 +11,14 @@ class VideoMediaSource {
     : kind = VideoMediaSourceKind.localFile,
       fileSource = null,
       relativePath = null,
-      fileSize = null;
+      fileSize = null,
+      modifiedAt = null;
 
   const VideoMediaSource.proxiedFile({
     required this.fileSource,
     required this.relativePath,
     required this.fileSize,
+    this.modifiedAt,
   }) : kind = VideoMediaSourceKind.proxiedFile,
        path = null;
 
@@ -25,4 +27,5 @@ class VideoMediaSource {
   final FileSource? fileSource;
   final String? relativePath;
   final int? fileSize;
+  final DateTime? modifiedAt;
 }

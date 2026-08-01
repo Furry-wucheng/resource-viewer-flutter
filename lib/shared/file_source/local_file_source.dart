@@ -152,6 +152,17 @@ class LocalFileSource implements FileSource {
   }
 
   @override
+  Future<RangeReadSession> openRangeReadSession(String relativePath) async {
+    final file = File(_resolvePath(relativePath));
+    if (!await file.exists()) {
+      throw FileSystemException('文件不存在', file.path);
+    }
+    final size = await file.length();
+    final handle = await file.open(mode: FileMode.read);
+    return _LocalRangeReadSession(handle: handle, fileSize: size);
+  }
+
+  @override
   Stream<Uint8List> streamRange(
     String relativePath, {
     required int offset,
@@ -261,5 +272,34 @@ class LocalFileSource implements FileSource {
     }
 
     return parts;
+  }
+}
+
+class _LocalRangeReadSession implements RangeReadSession {
+  _LocalRangeReadSession({required this.handle, required this.fileSize});
+
+  final RandomAccessFile handle;
+
+  @override
+  final int fileSize;
+
+  bool _closed = false;
+
+  @override
+  Future<Uint8List> read({required int offset, required int length}) async {
+    if (_closed) throw StateError('RangeReadSession is closed');
+    if (offset < 0 || length < 0) {
+      throw ArgumentError('offset and length must be non-negative');
+    }
+    if (length == 0 || offset >= fileSize) return Uint8List(0);
+    await handle.setPosition(offset);
+    return handle.read(length);
+  }
+
+  @override
+  Future<void> close() async {
+    if (_closed) return;
+    _closed = true;
+    await handle.close();
   }
 }

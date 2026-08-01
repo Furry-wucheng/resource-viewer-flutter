@@ -24,7 +24,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.e);
 
   @override
-  int get schemaVersion => 2;
+  int get schemaVersion => 3;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -36,6 +36,9 @@ class AppDatabase extends _$AppDatabase {
     onUpgrade: (m, from, to) async {
       if (from < 2) {
         await m.addColumn(appConfig, appConfig.thumbnailConcurrency);
+      }
+      if (from < 3) {
+        await m.addColumn(appConfig, appConfig.videoCacheLimitMB);
       }
     },
     beforeOpen: (details) async {
@@ -108,6 +111,7 @@ class AppDatabase extends _$AppDatabase {
         doublePageMode: const Value(DoublePageMode.auto),
         crossChapter: const Value(true),
         cacheLimitMB: const Value(500),
+        videoCacheLimitMB: const Value(500),
         thumbnailConcurrency: const Value(4),
         autoSyncInterval: const Value(AutoSyncInterval.off),
         updatedAt: Value(DateTime.now()),
@@ -185,6 +189,13 @@ class AppDatabase extends _$AppDatabase {
   /// 根据数据源 ID 获取资源列表
   Future<List<Resource>> getResourcesBySourceId(String sourceId) =>
       (select(resources)..where((r) => r.sourceId.equals(sourceId))).get();
+
+  /// 获取缩略图缺失的资源（thumbnailPath 为 null，最多 [limit] 条）
+  Future<List<Resource>> getResourcesWithoutThumbnails({int limit = 500}) =>
+      (select(resources)
+            ..where((r) => r.thumbnailPath.isNull())
+            ..limit(limit))
+          .get();
 
   /// 按 sourceId + paths 批量查询资源（用于当前目录入库状态）
   Future<List<Resource>> getResourcesBySourceIdAndPaths(

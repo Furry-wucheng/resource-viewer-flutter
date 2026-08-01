@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../../data/repositories/settings_repository.dart';
 import '../../../data/services/thumbnail_cache_service.dart';
+import '../../../data/services/video_segment_cache_service.dart';
 import '../../../domain/models/app_config.dart';
 import '../../core/view_models/base_view_model.dart';
 import '../../core/theme/app_colors.dart';
@@ -29,6 +30,7 @@ class _SettingsPageState extends State<SettingsPage> {
     _viewModel = SettingsViewModel(
       settingsRepository: context.read<SettingsRepository>(),
       thumbnailCacheService: context.read<ThumbnailCacheService>(),
+      videoSegmentCacheService: context.read<VideoSegmentCacheService>(),
     );
     _viewModel.addListener(_onChanged);
     _viewModel.loadConfig();
@@ -115,12 +117,163 @@ class _SettingsPageState extends State<SettingsPage> {
       padding: const EdgeInsets.all(AppSpacing.md),
       children: [
         _buildCacheSection(config),
+        _buildVideoCacheSection(config),
         _buildAppearanceSection(config),
         _buildViewerSection(config),
         _buildAboutSection(),
         _buildRestoreDefaultsButton(),
         const SizedBox(height: AppSpacing.xl),
       ],
+    );
+  }
+
+  Widget _buildVideoCacheSection(AppConfig config) {
+    final limitMB = config.videoCacheLimitMB;
+    final usedMB = (_viewModel.videoCacheSizeBytes / (1024 * 1024)).round();
+    final fillRatio = limitMB > 0 ? (usedMB / limitMB).clamp(0.0, 1.0) : 0.0;
+    const capacityOptions = [250, 500, 1000, 2000];
+
+    return SettingsSection(
+      title: 'SMB 视频缓存',
+      headerWidget: Padding(
+        padding: const EdgeInsets.fromLTRB(
+          AppSpacing.lg,
+          0,
+          AppSpacing.lg,
+          AppSpacing.md,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('分段缓存', style: TextStyle(fontSize: 12)),
+                Text(
+                  '已用: $usedMB MB / 上限: $limitMB MB',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: fillRatio,
+                minHeight: 8,
+                backgroundColor: Theme.of(
+                  context,
+                ).colorScheme.surfaceContainerHighest,
+              ),
+            ),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              '容量上限',
+              style: TextStyle(
+                fontSize: 12,
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.6),
+              ),
+            ),
+            const SizedBox(height: AppSpacing.sm),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              children: [
+                ...capacityOptions.map(
+                  (mb) =>
+                      _buildVideoCapacityChip(mb, isSelected: limitMB == mb),
+                ),
+                _buildCustomVideoCapacityChip(config),
+              ],
+            ),
+          ],
+        ),
+      ),
+      children: [
+        _buildDangerButton(
+          '清理视频缓存',
+          isLoading: _viewModel.isClearingVideoCache,
+          onTap: _confirmClearVideoCache,
+        ),
+        if (_viewModel.videoCacheDirectory != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              AppSpacing.lg,
+              AppSpacing.sm,
+              AppSpacing.lg,
+              AppSpacing.lg,
+            ),
+            child: Text(
+              '缓存位置: ${_viewModel.videoCacheDirectory}',
+              style: TextStyle(
+                fontSize: 10,
+                color: Theme.of(
+                  context,
+                ).colorScheme.onSurface.withValues(alpha: 0.5),
+              ),
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _buildVideoCapacityChip(int mb, {required bool isSelected}) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () => _viewModel.setVideoCacheLimitMB(mb),
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.sm,
+        ),
+        decoration: BoxDecoration(
+          color: isSelected ? AppColors.primaryContainer : colorScheme.surface,
+          borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+          border: Border.all(
+            color: isSelected ? AppColors.primary : colorScheme.outline,
+          ),
+        ),
+        child: Text(
+          '$mb MB',
+          style: TextStyle(
+            fontSize: 12,
+            color: isSelected ? AppColors.primary : colorScheme.onSurface,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCustomVideoCapacityChip(AppConfig config) {
+    const presets = {250, 500, 1000, 2000};
+    final isPreset = presets.contains(config.videoCacheLimitMB);
+    final colorScheme = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: _showCustomVideoCapacityDialog,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.sm,
+        ),
+        decoration: BoxDecoration(
+          color: isPreset ? colorScheme.surface : AppColors.primaryContainer,
+          borderRadius: BorderRadius.circular(AppSpacing.radiusFull),
+          border: Border.all(
+            color: isPreset ? colorScheme.outline : AppColors.primary,
+          ),
+        ),
+        child: Text(
+          isPreset ? '自定义' : '${config.videoCacheLimitMB} MB',
+          style: TextStyle(
+            fontSize: 12,
+            color: isPreset ? colorScheme.onSurface : AppColors.primary,
+          ),
+        ),
+      ),
     );
   }
 
@@ -364,6 +517,48 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  void _showCustomVideoCapacityDialog() {
+    final controller = TextEditingController(
+      text: _viewModel.config?.videoCacheLimitMB.toString() ?? '500',
+    );
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('自定义视频缓存容量'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          autofocus: true,
+          decoration: const InputDecoration(
+            labelText: '容量 (MB)',
+            hintText: '最小 128 MB',
+            suffixText: 'MB',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final value = int.tryParse(controller.text);
+              if (value != null && value >= 128) {
+                _viewModel.setVideoCacheLimitMB(value);
+                Navigator.pop(ctx);
+              } else {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(const SnackBar(content: Text('请输入不小于 128 的整数')));
+              }
+            },
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _confirmClearCache() {
     showDialog(
       context: context,
@@ -380,6 +575,30 @@ class _SettingsPageState extends State<SettingsPage> {
             onPressed: () {
               Navigator.pop(ctx);
               _viewModel.clearCache();
+            },
+            child: const Text('清理'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _confirmClearVideoCache() {
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清理视频缓存'),
+        content: const Text('确定要清理所有 SMB 视频分段缓存吗？此操作不会删除原始视频。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppColors.error),
+            onPressed: () {
+              Navigator.pop(ctx);
+              _viewModel.clearVideoCache();
             },
             child: const Text('清理'),
           ),

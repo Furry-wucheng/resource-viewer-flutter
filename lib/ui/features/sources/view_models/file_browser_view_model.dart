@@ -9,10 +9,12 @@ import '../../../../data/repositories/filesystem_repository.dart';
 import '../../../../data/repositories/resource_repository.dart';
 import '../../../../data/repositories/tag_repository.dart';
 import '../../../../data/repositories/thumbnail_repository.dart';
+import '../../../../data/services/thumbnail_scheduler_service.dart';
 import '../../../../domain/core/result.dart';
 import '../../../../domain/models/file_entry.dart';
 import '../../../../domain/models/resource.dart';
 import '../../../../domain/models/tag.dart';
+import '../../../../shared/file_source/file_source.dart';
 import '../../../../shared/file_source/file_source_factory.dart';
 import '../../../../shared/file_source/smb_file_source.dart';
 import '../../../../shared/media/media_file_types.dart';
@@ -35,68 +37,6 @@ const _kViewModeKey = 'file_browser_view_mode';
 const _kDirectorySortPrefix = 'file_browser_directory_sort';
 
 // ============================================================================
-// 缩略图加载池 — 限制并发，防止同时大量 thumbnailFor 导致 IO/CPU/内存尖峰
-// ============================================================================
-
-/// 带并发上限的异步任务池
-class _ThumbnailPool {
-  _ThumbnailPool(this.maxConcurrent);
-
-  final int maxConcurrent;
-  int _running = 0;
-  final _queue = <_QueuedThumbnailTask>[];
-
-  /// 提交任务；返回的 Future 在任务完成时 resolve（保留错误语义）
-  Future<Uint8List?> schedule(Future<Uint8List?> Function() task) {
-    final queuedTask = _QueuedThumbnailTask(task);
-    _queue.add(queuedTask);
-    _runNext();
-    return queuedTask.completer.future;
-  }
-
-  Future<void> _runTask(_QueuedThumbnailTask queuedTask) async {
-    if (queuedTask.completer.isCompleted) return;
-    _running++;
-    try {
-      final result = await queuedTask.task();
-      if (!queuedTask.completer.isCompleted) {
-        queuedTask.completer.complete(result);
-      }
-    } catch (e) {
-      if (!queuedTask.completer.isCompleted) {
-        queuedTask.completer.completeError(e);
-      }
-    } finally {
-      _running--;
-      _runNext();
-    }
-  }
-
-  void _runNext() {
-    while (_running < maxConcurrent && _queue.isNotEmpty) {
-      _runTask(_queue.removeAt(0));
-    }
-  }
-
-  /// 清空等待队列（不取消进行中任务），并让等待中的 Future 正常完成。
-  void drainPending() {
-    for (final queuedTask in _queue) {
-      if (!queuedTask.completer.isCompleted) {
-        queuedTask.completer.complete(null);
-      }
-    }
-    _queue.clear();
-  }
-}
-
-class _QueuedThumbnailTask {
-  _QueuedThumbnailTask(this.task);
-
-  final Future<Uint8List?> Function() task;
-  final Completer<Uint8List?> completer = Completer<Uint8List?>.sync();
-}
-
-// ============================================================================
 // ViewModel
 // ============================================================================
 
@@ -110,9 +50,21 @@ class FileBrowserViewModel extends BaseViewModel {
     required this.tagRepository,
     required this.thumbnailRepository,
     required this.fileSourceFactory,
+    required this.scheduler,
     this.thumbnailConcurrency = 4,
     ViewMode initialViewMode = ViewMode.list,
-  }) : _viewMode = initialViewMode;
+  }) : _viewMode = initialViewMode {
+    // 监听全局缩略图调度器进度，自动刷新 UI
+    _schedulerSub = scheduler.progressStream.listen((_) => notifyListeners());
+  }
+
+  late final StreamSubscription<void> _schedulerSub;
+
+  @override
+  void dispose() {
+    _schedulerSub.cancel();
+    super.dispose();
+  }
 
   /// 从持久化存储加载上次使用的视图模式
   static Future<ViewMode> loadViewMode() async {
@@ -131,9 +83,10 @@ class FileBrowserViewModel extends BaseViewModel {
   final TagRepository tagRepository;
   final ThumbnailRepository thumbnailRepository;
   final FileSourceFactory fileSourceFactory;
+  final ThumbnailSchedulerService scheduler;
   final _uuid = const Uuid();
 
-  // ---- 缩略图加载管线 ----
+  // ---- 文件浏览器预览缩略图池（仅用于 thumbnailFor，与调度器无关） ----
 
   /// 缩略图加载并发数（由设置页传入，1~8，默认 4）
   final int thumbnailConcurrency;
@@ -148,18 +101,16 @@ class FileBrowserViewModel extends BaseViewModel {
   final Map<String, Uint8List?> _completedThumbnails = {};
   int _thumbnailGeneration = 0;
 
-  late final _thumbnailPool = _ThumbnailPool(_poolConcurrency);
+  late final _previewPool = _PreviewPool(_poolConcurrency);
 
   int get _poolConcurrency {
     if (!_isRemote) return thumbnailConcurrency;
-    // 远程源（SMB）减半以避免压垮连接，最少保持 1 并发
     return (thumbnailConcurrency / 2).ceil().clamp(1, thumbnailConcurrency);
   }
 
   bool get _isRemote {
     final source = fileSourceFactory.get(sourceId);
     if (source == null) return false;
-    // SMB 等远程源需要更低并发
     return source is SmbFileSource;
   }
 
@@ -174,7 +125,7 @@ class FileBrowserViewModel extends BaseViewModel {
     }
     // 3) 通过并发池提交新任务
     final generation = _thumbnailGeneration;
-    final future = _thumbnailPool.schedule(() async {
+    final future = _previewPool.schedule(() async {
       final fileSource = fileSourceFactory.get(sourceId);
       if (fileSource == null) return null;
       return switch (await thumbnailRepository.preview(fileSource, entry)) {
@@ -198,10 +149,16 @@ class FileBrowserViewModel extends BaseViewModel {
 
   void _clearThumbnailState() {
     _thumbnailGeneration++;
-    _thumbnailPool.drainPending();
+    _previewPool.drainPending();
     _inFlightThumbnails.clear();
     _completedThumbnails.clear();
+    // 取消旧目录的后台缩略图生成任务
+    if (_lastDirectoryContext != null) {
+      scheduler.cancelByContext(_lastDirectoryContext!);
+    }
   }
+
+  String? _lastDirectoryContext;
 
   /// 当前路径（相对于源根目录）
   String _currentPath = '';
@@ -244,6 +201,17 @@ class FileBrowserViewModel extends BaseViewModel {
 
   bool _entryActionInProgress = false;
 
+  // ---- 后台缩略图生成（委托全局调度器） ----
+
+  /// 后台缩略图生成进度（null = 无任务）
+  ({int completed, int total})? get thumbnailProgress => scheduler.progress;
+
+  /// 暂停后台缩略图生成（用户打开查看器时调用，释放网络带宽）。
+  void pauseThumbnails() => scheduler.pause();
+
+  /// 恢复后台缩略图生成（用户关闭查看器时调用）。
+  void resumeThumbnails() => scheduler.resume();
+
   /// 防止桌面双击把同一个条目打开两次。
   bool tryBeginEntryAction() {
     if (_entryActionInProgress) return false;
@@ -259,9 +227,10 @@ class FileBrowserViewModel extends BaseViewModel {
   Future<void> loadDirectory(String path) async {
     startLoading();
     _currentPath = path;
+    _lastDirectoryContext = 'dir:$sourceId:$path';
     _updateBreadcrumbs(path);
     await _loadSortForPath(path);
-    // 切换目录时清理缩略图状态：清空队列 + 释放已缓存字节
+    // 切换目录时清理缩略图状态：清空预览队列 + 取消旧目录的后台生成任务
     _clearThumbnailState();
     _visibleCount = _initialVisibleCount;
 
@@ -541,6 +510,9 @@ class FileBrowserViewModel extends BaseViewModel {
   }
 
   /// 将当前选中的兼容项目批量加入资源库。
+  ///
+  /// 资源入库（DB 写入 + 标签）与缩略图生成解耦：
+  /// 先快速完成全部入库并立即返回，缩略图在后台异步生成。
   Future<Result<BatchAddResult>> addSelectedResources({
     List<String> tagIds = const [],
     OrganizationMode? organizationMode,
@@ -553,6 +525,9 @@ class FileBrowserViewModel extends BaseViewModel {
     var added = 0;
     var skipped = 0;
     final addedResourceIds = <String>[];
+    final thumbTasks = <ThumbnailTask>[];
+
+    // ── 第一阶段：批量入库（仅 DB 写入，不生成缩略图） ──
     for (final entry in getSelectedEntries()) {
       if (isImported(entry.path)) {
         skipped++;
@@ -580,21 +555,23 @@ class FileBrowserViewModel extends BaseViewModel {
         case Err(:final error):
           return Err(error);
         case Ok():
-          final thumbResult = await thumbnailRepository.generate(
-            id,
-            fileSource,
-            entry.path,
-            type,
-          );
-          if (thumbResult case Err(:final error)) return Err(error);
           _importedPaths.add(entry.path);
           _pathToResourceId[entry.path] = id;
           addedResourceIds.add(id);
+          thumbTasks.add(ThumbnailTask(id, entry.path, type));
           added++;
       }
     }
 
     exitMultiSelectMode();
+
+    // ── 第二阶段：后台生成缩略图（不阻塞 UI） ──
+    _enqueueThumbnailGeneration(
+      fileSource,
+      thumbTasks,
+      contextTag: _lastDirectoryContext,
+    );
+
     return Ok(
       BatchAddResult(
         added: added,
@@ -605,6 +582,9 @@ class FileBrowserViewModel extends BaseViewModel {
   }
 
   /// 将 ResourcePicker 或单项菜单返回的路径加入资源库。
+  ///
+  /// 资源入库（DB 写入 + 标签）与缩略图生成解耦：
+  /// 先快速完成全部入库并立即返回，缩略图在后台异步生成。
   Future<Result<BatchAddResult>> addResourcePaths({
     required List<String> paths,
     List<String> tagIds = const [],
@@ -636,7 +616,9 @@ class FileBrowserViewModel extends BaseViewModel {
     var added = 0;
     var skipped = 0;
     final addedResourceIds = <String>[];
+    final thumbTasks = <ThumbnailTask>[];
 
+    // ── 第一阶段：批量入库（仅 DB 写入，不生成缩略图） ──
     for (final path in uniquePaths) {
       if (existingPaths.contains(path)) {
         skipped++;
@@ -664,22 +646,24 @@ class FileBrowserViewModel extends BaseViewModel {
         case Err(:final error):
           return Err(error);
         case Ok():
-          final thumbResult = await thumbnailRepository.generate(
-            id,
-            fileSource,
-            path,
-            type,
-          );
-          if (thumbResult case Err(:final error)) return Err(error);
           _importedPaths.add(path);
           _pathToResourceId[path] = id;
           addedResourceIds.add(id);
+          thumbTasks.add(ThumbnailTask(id, path, type));
           added++;
       }
     }
 
     await _loadImportedPaths();
     notifyListeners();
+
+    // ── 第二阶段：后台生成缩略图（不阻塞 UI） ──
+    _enqueueThumbnailGeneration(
+      fileSource,
+      thumbTasks,
+      contextTag: 'source:$sourceId',
+    );
+
     return Ok(
       BatchAddResult(
         added: added,
@@ -756,6 +740,22 @@ class FileBrowserViewModel extends BaseViewModel {
       }
     }
     return false;
+  }
+
+  /// 将缩略图生成任务提交到全局调度器，不阻塞调用方。
+  void _enqueueThumbnailGeneration(
+    FileSource fileSource,
+    List<ThumbnailTask> tasks, {
+    String? contextTag,
+  }) {
+    if (tasks.isEmpty) return;
+    scheduler.enqueue(
+      tasks: tasks,
+      contextTag: contextTag,
+      generator: (resourceId, path, type) async {
+        await thumbnailRepository.generate(resourceId, fileSource, path, type);
+      },
+    );
   }
 
   /// 为指定的资源批量打标签。
@@ -838,4 +838,53 @@ class BreadcrumbItem {
 
   final String path;
   final String label;
+}
+
+/// 文件浏览器预览缩略图并发池（轻量级，仅限 thumbnailFor 使用）。
+class _PreviewPool {
+  _PreviewPool(this.maxConcurrent);
+
+  final int maxConcurrent;
+  int _running = 0;
+  final _queue = <_QueuedPreviewTask>[];
+
+  Future<Uint8List?> schedule(Future<Uint8List?> Function() task) {
+    final queued = _QueuedPreviewTask(task);
+    _queue.add(queued);
+    _drain();
+    return queued.completer.future;
+  }
+
+  Future<void> _run(_QueuedPreviewTask queued) async {
+    if (queued.completer.isCompleted) return;
+    _running++;
+    try {
+      final result = await queued.task();
+      if (!queued.completer.isCompleted) queued.completer.complete(result);
+    } catch (e) {
+      if (!queued.completer.isCompleted) queued.completer.completeError(e);
+    } finally {
+      _running--;
+      _drain();
+    }
+  }
+
+  void _drain() {
+    while (_running < maxConcurrent && _queue.isNotEmpty) {
+      _run(_queue.removeAt(0));
+    }
+  }
+
+  void drainPending() {
+    for (final t in _queue) {
+      if (!t.completer.isCompleted) t.completer.complete(null);
+    }
+    _queue.clear();
+  }
+}
+
+class _QueuedPreviewTask {
+  _QueuedPreviewTask(this.task);
+  final Future<Uint8List?> Function() task;
+  final Completer<Uint8List?> completer = Completer<Uint8List?>.sync();
 }

@@ -9,6 +9,7 @@ import '../../../data/repositories/resource_repository.dart';
 import '../../../data/repositories/settings_repository.dart';
 import '../../../data/repositories/tag_repository.dart';
 import '../../../data/repositories/thumbnail_repository.dart';
+import '../../../data/services/thumbnail_scheduler_service.dart';
 import '../../../domain/core/result.dart';
 import '../../../domain/models/file_entry.dart';
 import '../../../shared/file_source/file_source_factory.dart';
@@ -84,6 +85,7 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
             tagRepository: context.read<TagRepository>(),
             thumbnailRepository: context.read<ThumbnailRepository>(),
             fileSourceFactory: context.read<FileSourceFactory>(),
+            scheduler: context.read<ThumbnailSchedulerService>(),
             thumbnailConcurrency: concurrency,
             initialViewMode: mode,
           )..loadDirectory(''),
@@ -174,9 +176,21 @@ class _FileBrowserView extends StatelessWidget {
             ],
           ],
         ),
-        body: useDualPane
-            ? _buildDualPane(context, vm)
-            : _buildSinglePane(context, vm),
+        body: Column(
+          children: [
+            // 后台缩略图生成进度条
+            if (vm.thumbnailProgress case final p?)
+              LinearProgressIndicator(
+                value: p.total > 0 ? p.completed / p.total : null,
+                minHeight: 2,
+              ),
+            Expanded(
+              child: useDualPane
+                  ? _buildDualPane(context, vm)
+                  : _buildSinglePane(context, vm),
+            ),
+          ],
+        ),
         bottomNavigationBar: vm.isMultiSelectMode
             ? _buildMultiSelectBar(context, vm)
             : null,
@@ -394,10 +408,15 @@ class _FileBrowserView extends StatelessWidget {
       if (entry.isDirectory) {
         await vm.enterDirectory(entry.name);
       } else {
-        await context.push(
-          '/viewer/file/${vm.sourceId}',
-          extra: FileViewerRequest(entry: entry, sourceName: vm.sourceName),
-        );
+        vm.pauseThumbnails();
+        try {
+          await context.push(
+            '/viewer/file/${vm.sourceId}',
+            extra: FileViewerRequest(entry: entry, sourceName: vm.sourceName),
+          );
+        } finally {
+          vm.resumeThumbnails();
+        }
       }
     } finally {
       vm.endEntryAction();
@@ -468,7 +487,8 @@ class _FileBrowserView extends StatelessWidget {
     if (!context.mounted) return;
 
     final message = switch (addResult) {
-      Ok(:final value) => '已添加 ${value.added} 项，跳过 ${value.skipped} 项',
+      Ok(:final value) =>
+        '已添加 ${value.added} 项，跳过 ${value.skipped} 项，缩略图后台生成中…',
       Err(:final error) => '添加失败：${error.message}',
     };
     ScaffoldMessenger.of(
@@ -672,7 +692,8 @@ class _FileBrowserView extends StatelessWidget {
     if (!context.mounted) return;
 
     final message = switch (addResult) {
-      Ok(:final value) => '已添加 ${value.added} 项，跳过 ${value.skipped} 项',
+      Ok(:final value) =>
+        '已添加 ${value.added} 项，跳过 ${value.skipped} 项，缩略图后台生成中…',
       Err(:final error) => '添加失败：${error.message}',
     };
     ScaffoldMessenger.of(

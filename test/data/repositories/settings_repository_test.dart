@@ -25,6 +25,7 @@ void main() {
       expect(config.doublePageMode, DoublePageMode.auto);
       expect(config.crossChapter, isTrue);
       expect(config.cacheLimitMB, 500);
+      expect(config.videoCacheLimitMB, 500);
       expect(config.autoSyncInterval, AutoSyncInterval.off);
     });
 
@@ -58,17 +59,25 @@ void main() {
       expect(config.cacheLimitMB, 2000);
     });
 
+    test('更新 SMB 视频缓存容量', () async {
+      final result = await repo.updateVideoCacheLimitMB(1000);
+      final config = (result as Ok<AppConfig>).value;
+      expect(config.videoCacheLimitMB, 1000);
+    });
+
     test('恢复默认设置', () async {
       // 先修改多个设置
       await repo.updateThemeMode(AppThemeMode.dark);
       await repo.updatePageDirection(PageDirection.leftToRight);
       await repo.updateCacheLimitMB(2000);
+      await repo.updateVideoCacheLimitMB(1000);
 
       final result = await repo.resetDefaults();
       final config = (result as Ok<AppConfig>).value;
       expect(config.themeMode, AppThemeMode.system);
       expect(config.pageDirection, PageDirection.rightToLeft);
       expect(config.cacheLimitMB, 500);
+      expect(config.videoCacheLimitMB, 500);
     });
 
     test('监听配置变化', () async {
@@ -76,10 +85,7 @@ void main() {
       await repo.updateThemeMode(AppThemeMode.dark);
 
       final updated = await repo.watchConfig().first;
-      expect(
-        (updated as Ok<AppConfig>).value.themeMode,
-        AppThemeMode.dark,
-      );
+      expect((updated as Ok<AppConfig>).value.themeMode, AppThemeMode.dark);
     });
 
     test('AppConfig 缺失时兜底补建', () async {

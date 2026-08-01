@@ -649,6 +649,7 @@ class _ChapterListPageState extends State<ChapterListPage> {
       fileSource: widget.fileSource,
       relativePath: entry.path,
       fileSize: entry.size?.toInt() ?? 0,
+      modifiedAt: entry.modifiedAt,
     );
   }
 

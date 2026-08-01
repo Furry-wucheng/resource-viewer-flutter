@@ -69,6 +69,10 @@ final class DatabaseError extends DomainError {
   const DatabaseError(super.message, {super.cause});
 }
 
+final class WindowOperationError extends DomainError {
+  const WindowOperationError(super.message, {super.cause});
+}
+
 String mapErrorToMessage(DomainError error) => switch (error) {
   SourceUnreachableError() => '数据源不可达，请检查网络连接',
   SourceAuthError() => 'SMB 认证失败，请检查用户名和密码',
@@ -88,12 +92,14 @@ String mapErrorToMessage(DomainError error) => switch (error) {
   InsufficientStorageError() => '磁盘空间不足',
   UnsupportedFormatError(:final format) => '不支持的格式: $format',
   DatabaseError() => '数据库异常，请重启应用',
+  WindowOperationError(:final message) => message,
 };
 
 bool canRetry(DomainError? error) => switch (error) {
   SourceUnreachableError() ||
   FileNotFoundError() ||
   NetworkTimeoutError() ||
-  MediaLoadError() => true,
+  MediaLoadError() ||
+  WindowOperationError() => true,
   _ => false,
 };
