@@ -20,6 +20,7 @@ import '../../../shared/content_provider/viewer_media_item.dart';
 import '../../../shared/media/media_file_types.dart';
 import '../../../shared/organization/chapter_strategy.dart';
 import '../../core/view_models/base_view_model.dart' show UiState;
+import '../../core/navigation/browse_position_session.dart';
 import '../../core/theme/app_colors.dart';
 import 'view_models/chapter_list_view_model.dart';
 import 'widgets/org_mode_switcher.dart';
@@ -52,6 +53,13 @@ class ChapterListPage extends StatefulWidget {
 
 class _ChapterListPageState extends State<ChapterListPage> {
   late final ChapterListViewModel _viewModel;
+  final _scrollController = ScrollController();
+  final _positionSession = BrowsePositionSession();
+  String? _restoredLocationKey;
+  String? _scheduledLocationKey;
+
+  String get _locationKey =>
+      'chapter-list|${widget.resource.id}|${_viewModel.viewMode.name}';
 
   @override
   void initState() {
@@ -76,10 +84,15 @@ class _ChapterListPageState extends State<ChapterListPage> {
   void dispose() {
     _viewModel.removeListener(_onChanged);
     _viewModel.dispose();
+    _scrollController.dispose();
+    _positionSession.clear();
     super.dispose();
   }
 
-  void _onChanged() => setState(() {});
+  void _onChanged() {
+    setState(() {});
+    _schedulePositionRestore();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -234,6 +247,8 @@ class _ChapterListPageState extends State<ChapterListPage> {
   /// 网格视图
   Widget _buildChapterGrid() {
     return GridView.builder(
+      key: PageStorageKey(_locationKey),
+      controller: _scrollController,
       padding: const EdgeInsets.all(16),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 200,
@@ -255,6 +270,8 @@ class _ChapterListPageState extends State<ChapterListPage> {
   /// 列表视图
   Widget _buildChapterList() {
     return ListView.builder(
+      key: PageStorageKey(_locationKey),
+      controller: _scrollController,
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount:
           _viewModel.chapters.length +
@@ -500,6 +517,7 @@ class _ChapterListPageState extends State<ChapterListPage> {
   Future<void> _openChapter(Chapter chapter) async {
     final chapterIndex = _chapterIndexOf(chapter);
     if (chapterIndex == null) return;
+    _saveCurrentPosition(anchorId: chapter.path);
 
     if (widget.resource.organizationMode == OrganizationMode.chapterGallery) {
       await _openChapterGallery(chapterIndex);
@@ -603,7 +621,11 @@ class _ChapterListPageState extends State<ChapterListPage> {
     if (widget.onNavigateToViewer != null) {
       widget.onNavigateToViewer!(viewer);
     } else {
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => viewer));
+      Navigator.of(
+        context,
+      ).push(MaterialPageRoute(builder: (_) => viewer)).then((_) {
+        if (mounted) _restoreCurrentPosition();
+      });
     }
   }
 
@@ -664,8 +686,9 @@ class _ChapterListPageState extends State<ChapterListPage> {
     return MediaFileTypes.isVideo(entry.name);
   }
 
-  void _openLooseFile(FileEntry file) {
-    Navigator.of(context).push(
+  Future<void> _openLooseFile(FileEntry file) async {
+    _saveCurrentPosition(anchorId: file.path);
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => FileSequenceViewerPage(
           fileSource: widget.fileSource,
@@ -675,6 +698,7 @@ class _ChapterListPageState extends State<ChapterListPage> {
         ),
       ),
     );
+    if (mounted) _restoreCurrentPosition();
   }
 
   Widget _buildViewModeToggle(ThemeData theme) {
@@ -698,7 +722,11 @@ class _ChapterListPageState extends State<ChapterListPage> {
     final isActive = _viewModel.viewMode == mode;
     return GestureDetector(
       onTap: () {
-        if (!isActive) _viewModel.toggleViewMode();
+        if (!isActive) {
+          _saveCurrentPosition();
+          _restoredLocationKey = null;
+          _viewModel.toggleViewMode();
+        }
       },
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 150),
@@ -725,6 +753,44 @@ class _ChapterListPageState extends State<ChapterListPage> {
         ),
       ),
     );
+  }
+
+  void _saveCurrentPosition({String? anchorId}) {
+    if (!_scrollController.hasClients) return;
+    _positionSession.save(
+      _locationKey,
+      BrowsePosition(
+        offset: _scrollController.offset,
+        loadedItemCount:
+            _viewModel.chapters.length + _viewModel.looseFiles.length,
+        anchorId: anchorId,
+      ),
+    );
+  }
+
+  void _schedulePositionRestore() {
+    if (_viewModel.state != UiState.success) return;
+    final key = _locationKey;
+    if (_restoredLocationKey == key || _scheduledLocationKey == key) return;
+    _scheduledLocationKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _locationKey != key) return;
+      _scheduledLocationKey = null;
+      _restoreCurrentPosition();
+    });
+  }
+
+  void _restoreCurrentPosition() {
+    final key = _locationKey;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients || _locationKey != key) {
+        return;
+      }
+      final offset = _positionSession.positionFor(key)?.offset ?? 0;
+      final maxOffset = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(offset.clamp(0, maxOffset).toDouble());
+      _restoredLocationKey = key;
+    });
   }
 
   Future<void> _switchOrgMode(OrganizationMode mode) async {

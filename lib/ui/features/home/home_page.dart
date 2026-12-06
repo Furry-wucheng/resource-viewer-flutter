@@ -7,8 +7,10 @@ import '../../../data/repositories/tag_repository.dart';
 import '../../../data/repositories/thumbnail_repository.dart';
 import '../../../domain/core/result.dart';
 import '../../../domain/models/resource_query.dart';
+import '../../../domain/models/resource.dart';
 import '../../../domain/use_cases/filter_resources_by_tags_use_case.dart';
 import '../../core/view_models/base_view_model.dart';
+import '../../core/navigation/browse_position_session.dart';
 import 'view_models/home_view_model.dart';
 import 'widgets/filter_bar.dart';
 import 'widgets/resource_grid.dart';
@@ -27,6 +29,13 @@ class _HomePageState extends State<HomePage> {
   bool _isSearchActive = false;
   final _searchController = TextEditingController();
   final _searchFocusNode = FocusNode();
+  final _scrollController = ScrollController();
+  final _positionSession = BrowsePositionSession();
+  bool _restorePending = false;
+  bool _restoringLoadedItems = false;
+  bool _resetPositionOnNextLoad = false;
+
+  static const _homeLocationKey = 'home-resource-library';
 
   @override
   void initState() {
@@ -48,13 +57,27 @@ class _HomePageState extends State<HomePage> {
   void dispose() {
     _searchController.dispose();
     _searchFocusNode.dispose();
+    _scrollController.dispose();
+    _positionSession.clear();
     _viewModel.removeListener(_onStateChanged);
     _viewModel.dispose();
     super.dispose();
   }
 
   void _onStateChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    if (_viewModel.state == UiState.loading) {
+      if (_resetPositionOnNextLoad) {
+        _positionSession.remove(_homeLocationKey);
+        _restorePending = false;
+        _resetPositionOnNextLoad = false;
+      } else if (_scrollController.hasClients) {
+        _saveHomePosition();
+        _restorePending = true;
+      }
+    }
+    setState(() {});
+    _scheduleHomePositionRestore();
   }
 
   void _openSearch() {
@@ -67,6 +90,7 @@ class _HomePageState extends State<HomePage> {
       _isSearchActive = false;
       _searchController.clear();
     });
+    _resetHomePosition();
     _viewModel.setSearchQuery('');
   }
 
@@ -151,7 +175,10 @@ class _HomePageState extends State<HomePage> {
                   tooltip: '排序',
                   icon: const Icon(Icons.sort),
                   initialValue: _viewModel.sort,
-                  onSelected: _viewModel.setSort,
+                  onSelected: (sort) async {
+                    if (sort == _viewModel.sort) return;
+                    await _runQueryChange(() => _viewModel.setSort(sort));
+                  },
                   itemBuilder: (context) => ResourceSort.values
                       .map(
                         (sort) => PopupMenuItem(
@@ -214,7 +241,10 @@ class _HomePageState extends State<HomePage> {
               controller: _searchController,
               focusNode: _searchFocusNode,
               autofocus: true,
-              onChanged: _viewModel.setSearchQuery,
+              onChanged: (query) {
+                _resetHomePosition();
+                _viewModel.setSearchQuery(query);
+              },
               style: const TextStyle(fontSize: 14),
               decoration: InputDecoration(
                 hintText: '搜索资源...',
@@ -298,9 +328,10 @@ class _HomePageState extends State<HomePage> {
                 filteredCount: _viewModel.loadedCount,
                 totalCount: _viewModel.totalCount,
                 hasActiveFilter: _viewModel.hasActiveFilter,
-                onAllTap: _viewModel.selectAll,
-                onFavoriteTap: _viewModel.selectFavorite,
-                onTagTap: _viewModel.toggleTag,
+                onAllTap: () => _runQueryChange(_viewModel.selectAll),
+                onFavoriteTap: () => _runQueryChange(_viewModel.selectFavorite),
+                onTagTap: (tagId) =>
+                    _runQueryChange(() => _viewModel.toggleTag(tagId)),
               ),
             // 资源网格
             Expanded(
@@ -317,10 +348,74 @@ class _HomePageState extends State<HomePage> {
                 isLoadingMore: _viewModel.isLoadingMore,
                 loadMoreError: _viewModel.loadMoreError,
                 onLoadMore: _viewModel.loadNextPage,
+                controller: _scrollController,
+                onResourceTap: _openResource,
               ),
             ),
           ],
         );
     }
+  }
+
+  void _saveHomePosition({String? anchorId}) {
+    if (!_scrollController.hasClients) return;
+    _positionSession.save(
+      _homeLocationKey,
+      BrowsePosition(
+        offset: _scrollController.offset,
+        loadedItemCount: _viewModel.loadedCount,
+        anchorId: anchorId,
+      ),
+    );
+  }
+
+  Future<void> _openResource(Resource resource) async {
+    _saveHomePosition(anchorId: resource.id);
+    _restorePending = true;
+    await context.push('/viewer/${resource.id}');
+    if (!mounted) return;
+    _scheduleHomePositionRestore();
+  }
+
+  void _scheduleHomePositionRestore() {
+    if (!_restorePending || _viewModel.state != UiState.success) return;
+    final position = _positionSession.positionFor(_homeLocationKey);
+    if (position == null) {
+      _restorePending = false;
+      return;
+    }
+    if (position.loadedItemCount > _viewModel.loadedCount &&
+        _viewModel.hasMore &&
+        !_restoringLoadedItems) {
+      _restoringLoadedItems = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        await _viewModel.ensureLoadedCount(position.loadedItemCount);
+        if (!mounted) return;
+        _restoringLoadedItems = false;
+        _scheduleHomePositionRestore();
+      });
+      return;
+    }
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final maxOffset = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(position.offset.clamp(0, maxOffset).toDouble());
+      _restorePending = false;
+    });
+  }
+
+  void _resetHomePosition() {
+    _resetPositionOnNextLoad = true;
+    _restorePending = false;
+    _positionSession.remove(_homeLocationKey);
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
+  }
+
+  Future<void> _runQueryChange(Future<void> Function() action) async {
+    _resetHomePosition();
+    await action();
   }
 }

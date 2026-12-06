@@ -16,6 +16,7 @@ import '../../../shared/file_source/file_source_factory.dart';
 import '../../../domain/use_cases/split_resource_use_case.dart';
 import '../../../shared/media/media_file_types.dart';
 import '../../core/view_models/base_view_model.dart';
+import '../../core/navigation/browse_position_session.dart';
 import '../tags/widgets/tag_multi_select_sheet.dart';
 import 'widgets/batch_add_resources_dialog.dart';
 import '../viewer/file_viewer_page.dart';
@@ -96,14 +97,32 @@ class _FileBrowserPageState extends State<FileBrowserPage> {
   }
 }
 
-class _FileBrowserView extends StatelessWidget {
+class _FileBrowserView extends StatefulWidget {
   const _FileBrowserView();
+
+  @override
+  State<_FileBrowserView> createState() => _FileBrowserViewState();
+}
+
+class _FileBrowserViewState extends State<_FileBrowserView> {
+  final _positionSession = BrowsePositionSession();
+  final _scrollController = ScrollController();
+  String? _restoredLocationKey;
+  String? _scheduledLocationKey;
+
+  @override
+  void dispose() {
+    _positionSession.clear();
+    _scrollController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     final vm = context.watch<FileBrowserViewModel>();
     final screenWidth = MediaQuery.of(context).size.width;
     final useDualPane = screenWidth >= 900;
+    _schedulePositionRestore(vm);
 
     return PopScope(
       canPop: !vm.isMultiSelectMode && vm.currentPath.isEmpty,
@@ -113,7 +132,7 @@ class _FileBrowserView extends StatelessWidget {
           vm.exitMultiSelectMode();
           return;
         }
-        unawaited(vm.goBack());
+        unawaited(_goBack(vm));
       },
       child: Scaffold(
         appBar: AppBar(
@@ -148,7 +167,7 @@ class _FileBrowserView extends StatelessWidget {
                 tooltip: '排序',
                 icon: const Icon(Icons.sort),
                 initialValue: vm.sort,
-                onSelected: vm.setSort,
+                onSelected: (sort) => _setSort(vm, sort),
                 itemBuilder: (context) => FileBrowserSort.values
                     .map(
                       (sort) => PopupMenuItem(
@@ -170,7 +189,7 @@ class _FileBrowserView extends StatelessWidget {
                       ? Icons.grid_view
                       : Icons.view_list,
                 ),
-                onPressed: vm.toggleViewMode,
+                onPressed: () => _toggleViewMode(vm),
                 tooltip: vm.viewMode == ViewMode.list ? '网格视图' : '列表视图',
               ),
             ],
@@ -222,7 +241,7 @@ class _FileBrowserView extends StatelessWidget {
               sourceName: vm.sourceName,
               filesystemRepository: context.read<FilesystemRepository>(),
               currentPath: vm.currentPath,
-              onDirectoryTap: (path) => vm.loadDirectory(path),
+              onDirectoryTap: (path) => _navigateToPath(vm, path),
             ),
           ),
         ),
@@ -274,7 +293,7 @@ class _FileBrowserView extends StatelessWidget {
                   ),
                 ),
               InkWell(
-                onTap: () => vm.navigateToBreadcrumb(i),
+                onTap: () => _navigateToBreadcrumb(vm, i),
                 borderRadius: BorderRadius.circular(4),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
@@ -337,6 +356,8 @@ class _FileBrowserView extends StatelessWidget {
                 thumbnailLoader: vm.thumbnailFor,
                 hasMore: vm.visibleCount < vm.entries.length,
                 onLoadMore: vm.loadMoreEntries,
+                controller: _scrollController,
+                storageKey: PageStorageKey(_locationKey(vm)),
               )
             : FileGridView(
                 entries: vm.visibleEntries,
@@ -351,6 +372,8 @@ class _FileBrowserView extends StatelessWidget {
                 thumbnailLoader: vm.thumbnailFor,
                 hasMore: vm.visibleCount < vm.entries.length,
                 onLoadMore: vm.loadMoreEntries,
+                controller: _scrollController,
+                storageKey: PageStorageKey(_locationKey(vm)),
               );
     }
   }
@@ -406,8 +429,11 @@ class _FileBrowserView extends StatelessWidget {
 
     try {
       if (entry.isDirectory) {
+        _saveCurrentPosition(vm, anchorId: entry.path);
+        _restoredLocationKey = null;
         await vm.enterDirectory(entry.name);
       } else {
+        _saveCurrentPosition(vm, anchorId: entry.path);
         vm.pauseThumbnails();
         try {
           await context.push(
@@ -416,11 +442,146 @@ class _FileBrowserView extends StatelessWidget {
           );
         } finally {
           vm.resumeThumbnails();
+          _restoreCurrentPosition(vm);
         }
       }
     } finally {
       vm.endEntryAction();
     }
+  }
+
+  String _locationKey(FileBrowserViewModel vm, {String? path}) {
+    final encodedPath = Uri.encodeComponent(path ?? vm.currentPath);
+    return 'source|${vm.sourceId}|$encodedPath|${vm.viewMode.index}';
+  }
+
+  void _saveCurrentPosition(FileBrowserViewModel vm, {String? anchorId}) {
+    if (!_scrollController.hasClients) return;
+    _positionSession.save(
+      _locationKey(vm),
+      BrowsePosition(
+        offset: _scrollController.offset,
+        loadedItemCount: vm.visibleCount,
+        anchorId: anchorId,
+      ),
+    );
+  }
+
+  void _schedulePositionRestore(FileBrowserViewModel vm) {
+    if (vm.state != UiState.success) return;
+    final key = _locationKey(vm);
+    if (_restoredLocationKey == key || _scheduledLocationKey == key) return;
+    _scheduledLocationKey = key;
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _scheduledLocationKey = null;
+      final currentVm = context.read<FileBrowserViewModel>();
+      if (_locationKey(currentVm) != key ||
+          currentVm.state != UiState.success) {
+        return;
+      }
+      final position = _positionSession.positionFor(key);
+      if (position != null &&
+          position.loadedItemCount > currentVm.visibleCount) {
+        currentVm.restoreVisibleCount(position.loadedItemCount);
+        return;
+      }
+      _restoreCurrentPosition(currentVm);
+    });
+  }
+
+  void _restoreCurrentPosition(FileBrowserViewModel vm) {
+    final key = _locationKey(vm);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      if (_locationKey(context.read<FileBrowserViewModel>()) != key) return;
+      final savedOffset = _positionSession.positionFor(key)?.offset ?? 0;
+      final maxOffset = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(savedOffset.clamp(0, maxOffset).toDouble());
+      _restoredLocationKey = key;
+    });
+  }
+
+  Future<void> _goBack(FileBrowserViewModel vm) async {
+    if (vm.currentPath.isEmpty) return;
+    final path = vm.currentPath;
+    _discardPath(vm, path, includeDescendants: true);
+    _restoredLocationKey = null;
+    await vm.goBack();
+  }
+
+  Future<void> _navigateToBreadcrumb(FileBrowserViewModel vm, int index) async {
+    final targetPath = vm.breadcrumbs[index].path;
+    if (targetPath == vm.currentPath) return;
+    _discardDescendants(vm, targetPath);
+    _restoredLocationKey = null;
+    await vm.navigateToBreadcrumb(index);
+  }
+
+  Future<void> _navigateToPath(
+    FileBrowserViewModel vm,
+    String targetPath,
+  ) async {
+    final currentPath = vm.currentPath;
+    if (targetPath == currentPath) return;
+
+    if (_isDescendant(targetPath, currentPath)) {
+      _saveCurrentPosition(vm);
+    } else if (_isDescendant(currentPath, targetPath)) {
+      _discardDescendants(vm, targetPath);
+    } else {
+      _discardPath(vm, currentPath, includeDescendants: true);
+    }
+    _restoredLocationKey = null;
+    await vm.loadDirectory(targetPath);
+  }
+
+  bool _isDescendant(String path, String ancestor) {
+    if (ancestor.isEmpty) return path.isNotEmpty;
+    return path.startsWith('$ancestor/');
+  }
+
+  void _discardDescendants(FileBrowserViewModel vm, String path) {
+    final encodedPath = Uri.encodeComponent(path);
+    final base = 'source|${vm.sourceId}|';
+    if (path.isEmpty) {
+      final rootPrefix = '$base|';
+      _positionSession.removeWhere(
+        (key) => key.startsWith(base) && !key.startsWith(rootPrefix),
+      );
+      return;
+    }
+    final descendantPrefix = '$base$encodedPath%2F';
+    _positionSession.removeWhere((key) => key.startsWith(descendantPrefix));
+  }
+
+  void _discardPath(
+    FileBrowserViewModel vm,
+    String path, {
+    required bool includeDescendants,
+  }) {
+    final encodedPath = Uri.encodeComponent(path);
+    final exactPrefix = 'source|${vm.sourceId}|$encodedPath|';
+    final descendantPrefix = 'source|${vm.sourceId}|$encodedPath%2F';
+    _positionSession.removeWhere(
+      (key) =>
+          key.startsWith(exactPrefix) ||
+          (includeDescendants && key.startsWith(descendantPrefix)),
+    );
+  }
+
+  Future<void> _setSort(FileBrowserViewModel vm, FileBrowserSort sort) async {
+    if (sort == vm.sort) return;
+    _discardPath(vm, vm.currentPath, includeDescendants: false);
+    _restoredLocationKey = null;
+    await vm.setSort(sort);
+  }
+
+  void _toggleViewMode(FileBrowserViewModel vm) {
+    _saveCurrentPosition(vm);
+    _restoredLocationKey = null;
+    vm.toggleViewMode();
   }
 
   /// 构建多选模式底部操作栏

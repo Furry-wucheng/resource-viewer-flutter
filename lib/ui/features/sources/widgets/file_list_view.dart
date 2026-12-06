@@ -22,6 +22,8 @@ class FileListView extends StatefulWidget {
     this.thumbnailLoader,
     this.hasMore = false,
     this.onLoadMore,
+    this.controller,
+    this.storageKey,
   });
 
   final List<FileEntry> entries;
@@ -45,13 +47,22 @@ class FileListView extends StatefulWidget {
   /// 滚动到底部时加载更多
   final VoidCallback? onLoadMore;
 
+  /// Optional controller owned by the parent browsing page.
+  final ScrollController? controller;
+
+  /// Distinguishes the temporary position of each directory/view mode.
+  final PageStorageKey<String>? storageKey;
+
   @override
   State<FileListView> createState() => _FileListViewState();
 }
 
 class _FileListViewState extends State<FileListView> {
-  final _scrollController = ScrollController();
+  final _internalScrollController = ScrollController();
   bool _throttled = false;
+
+  ScrollController get _scrollController =>
+      widget.controller ?? _internalScrollController;
 
   @override
   void initState() {
@@ -62,6 +73,12 @@ class _FileListViewState extends State<FileListView> {
   @override
   void didUpdateWidget(FileListView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      (oldWidget.controller ?? _internalScrollController).removeListener(
+        _onScroll,
+      );
+      _scrollController.addListener(_onScroll);
+    }
     if (!widget.hasMore || widget.entries.length != oldWidget.entries.length) {
       _throttled = false;
     }
@@ -70,7 +87,7 @@ class _FileListViewState extends State<FileListView> {
   @override
   void dispose() {
     _scrollController.removeListener(_onScroll);
-    _scrollController.dispose();
+    _internalScrollController.dispose();
     super.dispose();
   }
 
@@ -107,6 +124,7 @@ class _FileListViewState extends State<FileListView> {
     final showLoadMore = widget.hasMore;
 
     return ListView.builder(
+      key: widget.storageKey,
       controller: _scrollController,
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: widget.entries.length + (showLoadMore ? 1 : 0),

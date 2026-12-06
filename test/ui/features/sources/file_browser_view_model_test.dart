@@ -46,6 +46,50 @@ void main() {
 
   tearDown(() => scheduler.dispose());
 
+  test('恢复大目录位置前会恢复已展示的条目数量', () async {
+    final filesystem = _MockFilesystemRepository();
+    final resources = _MockResourceRepository();
+    final tags = _MockTagRepository();
+    final thumbnails = _MockThumbnailRepository();
+    final sourceFactory = _MockFileSourceFactory();
+    final entries = List.generate(
+      500,
+      (index) => FileEntry(
+        name: 'image-$index.jpg',
+        path: 'image-$index.jpg',
+        isDirectory: false,
+      ),
+    );
+
+    when(
+      () => filesystem.listDirectory('source', ''),
+    ).thenAnswer((_) async => Ok(entries));
+    when(
+      () => resources.getResourcesBySourceIdAndPaths('source', any()),
+    ).thenAnswer((_) async => const Ok([]));
+
+    final viewModel = FileBrowserViewModel(
+      sourceId: 'source',
+      sourceName: '测试源',
+      filesystemRepository: filesystem,
+      resourceRepository: resources,
+      tagRepository: tags,
+      thumbnailRepository: thumbnails,
+      fileSourceFactory: sourceFactory,
+      scheduler: scheduler,
+    );
+    await viewModel.loadDirectory('');
+    expect(viewModel.visibleCount, 150);
+
+    var notifications = 0;
+    viewModel.addListener(() => notifications++);
+    viewModel.restoreVisibleCount(450);
+
+    expect(viewModel.visibleCount, 450);
+    expect(viewModel.visibleEntries, hasLength(450));
+    expect(notifications, 1);
+  });
+
   test('含深层视频的文件夹不会被当作空资源跳过', () async {
     final filesystem = _MockFilesystemRepository();
     final resources = _MockResourceRepository();

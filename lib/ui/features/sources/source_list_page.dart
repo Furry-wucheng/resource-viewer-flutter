@@ -13,6 +13,7 @@ import '../../../data/repositories/filesystem_repository.dart';
 import '../../../domain/core/result.dart';
 import '../../../domain/models/source.dart';
 import '../../core/view_models/base_view_model.dart';
+import '../../core/navigation/browse_position_session.dart';
 import 'view_models/source_list_view_model.dart';
 import 'widgets/source_card.dart';
 import 'widgets/smb_config_dialog.dart';
@@ -33,8 +34,23 @@ class SourceListPage extends StatelessWidget {
   }
 }
 
-class _SourceListView extends StatelessWidget {
+class _SourceListView extends StatefulWidget {
   const _SourceListView();
+
+  @override
+  State<_SourceListView> createState() => _SourceListViewState();
+}
+
+class _SourceListViewState extends State<_SourceListView> {
+  final _scrollController = ScrollController();
+  final _positionSession = BrowsePositionSession();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    _positionSession.clear();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -101,6 +117,8 @@ class _SourceListView extends StatelessWidget {
 
   Widget _buildList(BuildContext context, SourceListViewModel vm) {
     return ListView.builder(
+      key: const PageStorageKey('source-list'),
+      controller: _scrollController,
       padding: const EdgeInsets.symmetric(vertical: 8),
       itemCount: vm.sources.length,
       itemBuilder: (context, index) {
@@ -115,14 +133,34 @@ class _SourceListView extends StatelessWidget {
               _showRenameDialog(context, vm, source.id, source.name),
           onDelete: () =>
               _showDeleteDialog(context, vm, source.id, source.name, count),
-          onTap: () =>
-              context.push('/sources/${source.id}/browser', extra: source.name),
+          onTap: () => _openSource(context, source),
           onEditSmbCredentials: source.type == SourceType.smb
               ? () => _showEditSmbCredentialsDialog(context, vm, source)
               : null,
         );
       },
     );
+  }
+
+  Future<void> _openSource(BuildContext context, Source source) async {
+    if (_scrollController.hasClients) {
+      _positionSession.save(
+        'source-list',
+        BrowsePosition(
+          offset: _scrollController.offset,
+          loadedItemCount: context.read<SourceListViewModel>().sources.length,
+          anchorId: source.id,
+        ),
+      );
+    }
+    await context.push('/sources/${source.id}/browser', extra: source.name);
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final offset = _positionSession.positionFor('source-list')?.offset ?? 0;
+      final maxOffset = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(offset.clamp(0, maxOffset).toDouble());
+    });
   }
 
   Widget _buildFab(BuildContext context, SourceListViewModel vm) {

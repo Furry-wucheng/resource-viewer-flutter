@@ -11,6 +11,7 @@ import '../../../domain/models/file_entry.dart';
 import '../../../domain/models/resource.dart';
 import '../../../shared/file_source/file_source.dart';
 import '../../core/view_models/base_view_model.dart' show UiState;
+import '../../core/navigation/browse_position_session.dart';
 import '../../features/sources/widgets/file_grid_view.dart';
 import 'file_sequence_viewer_page.dart';
 import 'view_models/gallery_view_model.dart';
@@ -35,6 +36,10 @@ class GalleryPage extends StatefulWidget {
 
 class _GalleryPageState extends State<GalleryPage> {
   late final GalleryViewModel _viewModel;
+  final _scrollController = ScrollController();
+  final _positionSession = BrowsePositionSession();
+
+  String get _locationKey => 'gallery|${widget.resource.id}';
 
   @override
   void initState() {
@@ -53,6 +58,8 @@ class _GalleryPageState extends State<GalleryPage> {
   void dispose() {
     _viewModel.removeListener(_onChanged);
     _viewModel.dispose();
+    _scrollController.dispose();
+    _positionSession.clear();
     super.dispose();
   }
 
@@ -120,13 +127,25 @@ class _GalleryPageState extends State<GalleryPage> {
       entries: _viewModel.allFiles,
       onTap: _onFileTap,
       thumbnailLoader: loadThumb,
+      controller: _scrollController,
+      storageKey: PageStorageKey(_locationKey),
     );
   }
 
-  void _onFileTap(FileEntry entry) {
+  Future<void> _onFileTap(FileEntry entry) async {
     final idx = _viewModel.allFiles.indexWhere((e) => e.path == entry.path);
     if (idx < 0) return;
-    Navigator.of(context).push(
+    if (_scrollController.hasClients) {
+      _positionSession.save(
+        _locationKey,
+        BrowsePosition(
+          offset: _scrollController.offset,
+          loadedItemCount: _viewModel.allFiles.length,
+          anchorId: entry.path,
+        ),
+      );
+    }
+    await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => FileSequenceViewerPage(
           fileSource: widget.fileSource,
@@ -136,6 +155,13 @@ class _GalleryPageState extends State<GalleryPage> {
         ),
       ),
     );
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final offset = _positionSession.positionFor(_locationKey)?.offset ?? 0;
+      final maxOffset = _scrollController.position.maxScrollExtent;
+      _scrollController.jumpTo(offset.clamp(0, maxOffset).toDouble());
+    });
   }
 
   Widget _buildError() => Center(

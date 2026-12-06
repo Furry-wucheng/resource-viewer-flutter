@@ -6,6 +6,54 @@ import 'package:resource_viewer/domain/models/file_entry.dart';
 import 'package:resource_viewer/ui/features/sources/widgets/file_grid_view.dart';
 
 void main() {
+  testWidgets('外部控制器重新挂载后恢复同一目录的滚动位置', (tester) async {
+    final controller = ScrollController();
+    final visible = ValueNotifier(true);
+    final entries = List.generate(
+      100,
+      (index) => FileEntry(
+        name: 'image-$index.jpg',
+        path: 'album/image-$index.jpg',
+        isDirectory: false,
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ValueListenableBuilder<bool>(
+            valueListenable: visible,
+            builder: (context, showGrid, _) => showGrid
+                ? FileGridView(
+                    entries: entries,
+                    controller: controller,
+                    storageKey: const PageStorageKey('album-grid'),
+                  )
+                : const Center(child: CircularProgressIndicator()),
+          ),
+        ),
+      ),
+    );
+
+    await tester.drag(find.byType(GridView), const Offset(0, -900));
+    await tester.pumpAndSettle();
+    final savedOffset = controller.offset;
+    expect(savedOffset, greaterThan(0));
+
+    visible.value = false;
+    await tester.pump();
+    expect(controller.hasClients, isFalse);
+
+    visible.value = true;
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(savedOffset, 0.1));
+
+    visible.value = false;
+    await tester.pump();
+    controller.dispose();
+    visible.dispose();
+  });
+
   testWidgets('网格使用预览加载器显示图片而不是文件图标', (tester) async {
     const entry = FileEntry(
       name: 'cover.jpg',
@@ -50,9 +98,7 @@ void main() {
 
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(
-          body: FileGridView(entries: [entry]),
-        ),
+        home: Scaffold(body: FileGridView(entries: [entry])),
       ),
     );
 
@@ -69,9 +115,7 @@ void main() {
 
     await tester.pumpWidget(
       const MaterialApp(
-        home: Scaffold(
-          body: FileGridView(entries: [entry]),
-        ),
+        home: Scaffold(body: FileGridView(entries: [entry])),
       ),
     );
 

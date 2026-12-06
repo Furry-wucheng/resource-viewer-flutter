@@ -32,6 +32,8 @@ class ResourceGrid extends StatefulWidget {
     this.isLoadingMore = false,
     this.loadMoreError,
     this.onLoadMore,
+    this.controller,
+    this.onResourceTap,
   });
 
   final List<Resource> resources;
@@ -65,6 +67,8 @@ class ResourceGrid extends StatefulWidget {
 
   /// 加载更多回调
   final VoidCallback? onLoadMore;
+  final ScrollController? controller;
+  final Future<void> Function(Resource resource)? onResourceTap;
 
   @override
   State<ResourceGrid> createState() => _ResourceGridState();
@@ -72,8 +76,11 @@ class ResourceGrid extends StatefulWidget {
 
 class _ResourceGridState extends State<ResourceGrid> {
   bool _navigationInProgress = false;
-  final _scrollController = ScrollController();
+  final _internalScrollController = ScrollController();
   bool _loadMoreThrottled = false;
+
+  ScrollController get _scrollController =>
+      widget.controller ?? _internalScrollController;
 
   @override
   void initState() {
@@ -84,6 +91,12 @@ class _ResourceGridState extends State<ResourceGrid> {
   @override
   void didUpdateWidget(ResourceGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      (oldWidget.controller ?? _internalScrollController).removeListener(
+        _onScroll,
+      );
+      _scrollController.addListener(_onScroll);
+    }
     // 加载完成或错误后重置节流，允许再次触发
     if (!widget.isLoadingMore && widget.loadMoreError == null) {
       _loadMoreThrottled = false;
@@ -93,7 +106,7 @@ class _ResourceGridState extends State<ResourceGrid> {
   @override
   void dispose() {
     _scrollController.removeListener(_onScroll);
-    _scrollController.dispose();
+    _internalScrollController.dispose();
     super.dispose();
   }
 
@@ -390,7 +403,12 @@ class _ResourceGridState extends State<ResourceGrid> {
     if (_navigationInProgress) return;
     _navigationInProgress = true;
     try {
-      await context.push('/viewer/${resource.id}');
+      final onResourceTap = widget.onResourceTap;
+      if (onResourceTap != null) {
+        await onResourceTap(resource);
+      } else {
+        await context.push('/viewer/${resource.id}');
+      }
     } finally {
       _navigationInProgress = false;
     }

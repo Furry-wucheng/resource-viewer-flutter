@@ -230,6 +230,15 @@ class HomeViewModel extends BaseViewModel {
     notifyListeners();
   }
 
+  /// Reloads enough pages for a previously saved browsing position to exist.
+  Future<void> ensureLoadedCount(int targetCount) async {
+    while (_resources.length < targetCount && _hasMore) {
+      final previousCount = _resources.length;
+      await loadNextPage();
+      if (_resources.length <= previousCount) break;
+    }
+  }
+
   // ---- 缩略图 ----
 
   /// 增量加载指定资源的缩略图

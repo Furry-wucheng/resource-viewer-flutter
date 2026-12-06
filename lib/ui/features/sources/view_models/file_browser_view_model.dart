@@ -415,6 +415,16 @@ class FileBrowserViewModel extends BaseViewModel {
     notifyListeners();
   }
 
+  /// Restores the amount of materialized content before a saved scroll offset
+  /// is applied. This prevents a deep offset from being clamped to the first
+  /// 150 entries after returning to a large directory.
+  void restoreVisibleCount(int count) {
+    final restoredCount = count.clamp(_initialVisibleCount, _entries.length);
+    if (restoredCount <= _visibleCount) return;
+    _visibleCount = restoredCount;
+    notifyListeners();
+  }
+
   /// 手动刷新当前目录（绕过 TTL 缓存）
   Future<void> refreshCurrentDirectory() async {
     filesystemRepository.invalidateCache(sourceId);
